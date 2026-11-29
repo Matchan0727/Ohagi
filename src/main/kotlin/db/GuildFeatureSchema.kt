@@ -31,6 +31,11 @@ enum class FeatureKey(
         key = "rvc",
         displayName = "RVC/UVR 音声処理 (/rvc)",
         description = "RVC/UVRによる音声分離・変換・カバー生成コマンド (/rvc)",
+    ),
+    AI_CHAT(
+        key = "ai_chat",
+        displayName = "AI通常チャット（メンション・返信）",
+        description = "Botへのメンション・返信でAIと通常の会話を行う機能",
     );
 
     companion object {

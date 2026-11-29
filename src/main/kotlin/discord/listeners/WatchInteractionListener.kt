@@ -52,6 +52,7 @@ class WatchInteractionListener : ListenerAdapter() {
         const val MODAL_REPORT_PREFIX = "watch_report_modal:"
         const val SELECT_FEEDBACK_PREFIX = "watch_feedback_select:"
         const val MODAL_FEEDBACK_PREFIX = "watch_feedback_modal:"
+        const val MODAL_FEEDBACK_MSG_PREFIX = "watch_feedback_msg_modal:"
 
         fun parseFeedbackExpectedDelta(raw: String?): Double? {
             if (raw.isNullOrBlank()) return null
@@ -133,7 +134,7 @@ class WatchInteractionListener : ListenerAdapter() {
                 .build()
 
             val messageInput = TextInput.create("feedback_message_text", TextInputStyle.PARAGRAPH)
-                .setPlaceholder("見逃された発言テキスト、またはDiscordのメッセージリンクを入力")
+                .setPlaceholder("見逃された発言テキスト、メッセージID、またはDiscordのメッセージリンクを入力")
                 .setMinLength(1)
                 .setMaxLength(500)
                 .setRequired(true)
@@ -150,7 +151,43 @@ class WatchInteractionListener : ListenerAdapter() {
                 .addComponents(
                     Label.of("判定の評価", verdictMenu),
                     Label.of("望ましかったスコア増分（0〜25）", expectedInput),
-                    Label.of("対象の発言テキスト", messageInput),
+                    Label.of("対象の発言テキスト / メッセージID", messageInput),
+                    Label.of("補足説明（任意）", "なぜその評価になるかを書くと以降のAI精度が向上します", noteInput),
+                )
+                .build()
+        }
+
+        fun buildFeedbackModalForMessage(
+            targetId: Long,
+            targetDisplayName: String,
+            channelId: String,
+            messageId: String,
+        ): Modal {
+            val verdictMenu = StringSelectMenu.create("feedback_verdict")
+                .addOption("見逃し (MISSED)", AiFeedbackVerdict.MISSED.name)
+                .addOption("過剰判定 / 誤爆 (FALSE_POSITIVE)", AiFeedbackVerdict.FALSE_POSITIVE.name)
+                .addOption("甘すぎた (UNDERESTIMATED)", AiFeedbackVerdict.UNDERESTIMATED.name)
+                .addOption("適正判定 (CORRECT)", AiFeedbackVerdict.CORRECT.name)
+                .setDefaultValues(AiFeedbackVerdict.MISSED.name)
+                .build()
+
+            val expectedInput = TextInput.create("feedback_expected_delta", TextInputStyle.SHORT)
+                .setPlaceholder("例: 10 や 15（0〜25）")
+                .setMaxLength(10)
+                .setRequired(true)
+                .build()
+
+            val noteInput = TextInput.create("feedback_note", TextInputStyle.PARAGRAPH)
+                .setPlaceholder("例: 遠回しな煽り表現なので中程度の違反として検知してほしい")
+                .setMaxLength(500)
+                .setRequired(false)
+                .build()
+
+            val safeName = targetDisplayName.take(16)
+            return Modal.create("$MODAL_FEEDBACK_MSG_PREFIX$targetId:$channelId:$messageId", "🧠 $safeName へのAI見逃し報告")
+                .addComponents(
+                    Label.of("判定の評価", verdictMenu),
+                    Label.of("望ましかったスコア増分（0〜25）", expectedInput),
                     Label.of("補足説明（任意）", "なぜその評価になるかを書くと以降のAI精度が向上します", noteInput),
                 )
                 .build()
@@ -348,6 +385,10 @@ class WatchInteractionListener : ListenerAdapter() {
         val guild = event.guild ?: return
         if (event.modalId.startsWith(MODAL_REPORT_PREFIX)) {
             handleIncidentReportModalSubmit(event, guild)
+            return
+        }
+        if (event.modalId.startsWith(MODAL_FEEDBACK_MSG_PREFIX)) {
+            handleFeedbackMessageContextModalSubmit(event, guild)
             return
         }
         if (event.modalId.startsWith(MODAL_FEEDBACK_PREFIX)) {
@@ -712,6 +753,7 @@ class WatchInteractionListener : ListenerAdapter() {
                         target = target,
                         feedback = fb,
                         rawInputText = messageContent,
+                        preferredChannel = event.channel as? net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel,
                     )
                     reevalNote = "\n- 🔄 **見逃し再審査**: ${reeval.summaryJa}"
                 }
@@ -723,6 +765,103 @@ class WatchInteractionListener : ListenerAdapter() {
                             eventNote +
                             "\n- **評価**: ${verdict.displayName}（元 `$originalDelta` → 望ましい値 `$expectedDelta`）" +
                             diffNote +
+                            reevalNote,
+                        Color(0x2E, 0xCC, 0x71),
+                    )
+                ).useComponentsV2().queue()
+            }
+        }
+    }
+
+    private fun handleFeedbackMessageContextModalSubmit(
+        event: ModalInteractionEvent,
+        guild: net.dv8tion.jda.api.entities.Guild,
+    ) {
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val parts = event.modalId.substringAfter(MODAL_FEEDBACK_MSG_PREFIX).split(":")
+        val targetId = parts.getOrNull(0)?.toLongOrNull() ?: return
+        val channelId = parts.getOrNull(1) ?: return
+        val messageId = parts.getOrNull(2) ?: return
+
+        val target = watchConfigService.getTargetById(targetId)
+        if (target == null || target.guildId != guild.id) {
+            event.replyComponents(simpleTitleAndDescriptionContainer("エラー", "対象の監視データが見つかりません。", Color.RED))
+                .useComponentsV2().setEphemeral(true).queue()
+            return
+        }
+        if (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
+            event.replyComponents(
+                simpleTitleAndDescriptionContainer("操作できません", "監視対象者本人は自分の判定に対してフィードバックを登録できません。", Color.RED)
+            ).useComponentsV2().setEphemeral(true).queue()
+            return
+        }
+
+        val verdict = AiFeedbackVerdict.fromString(
+            event.getValue("feedback_verdict")?.asStringList?.firstOrNull()
+        )
+        val expectedDelta = parseFeedbackExpectedDelta(event.getValue("feedback_expected_delta")?.asString)
+        if (expectedDelta == null) {
+            event.replyComponents(
+                simpleTitleAndDescriptionContainer("入力エラー", "望ましかったスコア増分は `0` 〜 `25` の数値で入力してください。", Color.RED)
+            ).useComponentsV2().setEphemeral(true).queue()
+            return
+        }
+        val note = event.getValue("feedback_note")?.asString?.trim()?.takeIf { it.isNotEmpty() }
+
+        event.deferReply(true).queue { hook ->
+            OhagiBot.scope.launch {
+                val ch = guild.getChannelById(net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel::class.java, channelId)
+                val fetched = ch?.let { runCatching { it.retrieveMessageById(messageId).complete() }.getOrNull() }
+                if (fetched == null) {
+                    hook.editOriginalComponents(
+                        simpleTitleAndDescriptionContainer("エラー", "対象のメッセージを取得できませんでした（削除済みの可能性があります）。", Color.RED)
+                    ).useComponentsV2().queue()
+                    return@launch
+                }
+
+                val messageContent = buildString {
+                    val content = fetched.contentDisplay.trim()
+                    if (content.isNotBlank()) append(content)
+                    if (fetched.attachments.isNotEmpty()) {
+                        if (isNotEmpty()) append(" ")
+                        append(fetched.attachments.joinToString(" ") { "[添付: ${it.fileName}]" })
+                    }
+                }.trim().ifBlank { "(添付/メディアメッセージ)" }
+
+                val fb = watchAiService.addFeedback(
+                    guildId = guild.id,
+                    targetId = target.id,
+                    scoreEventId = null,
+                    messageContent = messageContent,
+                    contextExcerpt = null,
+                    originalDelta = 0.0,
+                    expectedDelta = expectedDelta,
+                    verdict = verdict,
+                    note = note,
+                    reviewerUserId = event.user.id,
+                )
+
+                var reevalNote = ""
+                if (verdict == AiFeedbackVerdict.MISSED) {
+                    val reeval = WatchOrchestrator.reevaluateMissedFeedback(
+                        guild = guild,
+                        target = target,
+                        feedback = fb,
+                        rawInputText = messageContent,
+                        resolvedMessage = fetched,
+                        preferredChannel = ch,
+                    )
+                    reevalNote = "\n- 🔄 **見逃し再審査**: ${reeval.summaryJa}"
+                }
+
+                hook.editOriginalComponents(
+                    simpleTitleAndDescriptionContainer(
+                        "🧠 AIフィードバックを登録しました",
+                        "フィードバック **`#${fb.id}`** を保存しました。以降のAI推論時に Few-shot 事例として自動参照されます。\n" +
+                            "- **対象メッセージ**: ${fetched.jumpUrl}\n" +
+                            "- **評価**: ${verdict.displayName}（元 `0.0` → 望ましい値 `$expectedDelta`）" +
                             reevalNote,
                         Color(0x2E, 0xCC, 0x71),
                     )

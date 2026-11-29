@@ -727,16 +727,39 @@ class WatchSystemTest {
         assertEquals("watch_feedback_modal:9:42", eventFbModal.id)
         assertEquals(4, eventFbModal.components.size)
 
-        // 見逃し再審査用の Discord メッセージリンク解析
+        // 見逃し再審査用の Discord メッセージリンク・メッセージID解析
         val parsedLink = WatchOrchestrator.parseDiscordMessageLink("https://discord.com/channels/111/222/333")
         assertNotNull(parsedLink)
         assertEquals("111", parsedLink.guildId)
         assertEquals("222", parsedLink.channelId)
         assertEquals("333", parsedLink.messageId)
         assertEquals(null, WatchOrchestrator.parseDiscordMessageLink("これはただのテキスト発言"))
+        assertEquals("123456789012345678", WatchOrchestrator.extractSnowflakeMessageId("123456789012345678"))
+        assertEquals(null, WatchOrchestrator.extractSnowflakeMessageId("12345"))
 
-        // FeatureKey に calendar / rvc が統合されていること
+        val ctxFbModal = jp.simplespace.discord.listeners.WatchInteractionListener.buildFeedbackModalForMessage(
+            9L,
+            "T氏",
+            "ch1",
+            "123456789012345678",
+        )
+        assertEquals("watch_feedback_msg_modal:9:ch1:123456789012345678", ctxFbModal.id)
+        assertEquals(3, ctxFbModal.components.size)
+
+        // FeatureKey / AiTaskType に calendar / rvc / ai_chat / chat が統合されていること
         assertEquals(jp.simplespace.db.FeatureKey.CALENDAR, jp.simplespace.db.FeatureKey.fromKey("calendar"))
         assertEquals(jp.simplespace.db.FeatureKey.RVC, jp.simplespace.db.FeatureKey.fromKey("rvc"))
+        assertEquals(jp.simplespace.db.FeatureKey.AI_CHAT, jp.simplespace.db.FeatureKey.fromKey("ai_chat"))
+        assertEquals(AiTaskType.CHAT, AiTaskType.fromString("chat"))
+
+        // 異議申し立て vs 通常チャットの意図判定とBotチャットメッセージ追跡
+        assertTrue(WatchAppealService.looksLikeAppealIntent("#42 はゲームの台詞だから誤爆"))
+        assertTrue(WatchAppealService.looksLikeAppealIntent("さっき違反度が増えた理由を教えて"))
+        assertFalse(WatchAppealService.looksLikeAppealIntent("今日の夕飯おすすめある？"))
+        assertFalse(WatchAppealService.looksLikeAppealIntent("Kotlinのコルーチンについて教えて"))
+
+        jp.simplespace.ai.AiChatService.rememberBotChatMessage("bot_chat_msg_1")
+        assertTrue(jp.simplespace.ai.AiChatService.isBotChatMessage("bot_chat_msg_1"))
+        assertFalse(jp.simplespace.ai.AiChatService.isBotChatMessage("unrelated_msg"))
     }
 }

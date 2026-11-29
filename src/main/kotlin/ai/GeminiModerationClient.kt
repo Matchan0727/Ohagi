@@ -95,6 +95,11 @@ data class GeminiClientSettings(
                 ?: prop("appeal_max_output_tokens", "AI_APPEAL_MAX_OUTPUT_TOKENS"))
                 ?.toIntOrNull()?.coerceIn(256, 8192)
 
+            val chatModel = taskProp("chat", "model", "AI_CHAT_MODEL")
+            val chatThinking = taskProp("chat", "thinking_level", "AI_CHAT_THINKING_LEVEL")?.uppercase()
+            val chatMaxTokens = taskProp("chat", "max_output_tokens", "AI_CHAT_MAX_OUTPUT_TOKENS")
+                ?.toIntOrNull()?.coerceIn(256, 8192)
+
             val overrides = mapOf(
                 AiTaskType.MODERATION to GeminiTaskOverrideSettings(
                     model = modModel,
@@ -105,6 +110,11 @@ data class GeminiClientSettings(
                     model = appealModel,
                     thinkingLevel = appealThinking,
                     maxOutputTokens = appealMaxTokens,
+                ),
+                AiTaskType.CHAT to GeminiTaskOverrideSettings(
+                    model = chatModel,
+                    thinkingLevel = chatThinking,
+                    maxOutputTokens = chatMaxTokens,
                 ),
             )
 
@@ -237,6 +247,64 @@ class GeminiModerationClient(
             }.onFailure {
                 OhagiBot.logger.error(
                     "Gemini API 違反判定呼び出しに失敗しました (model={}, thinking={})",
+                    runtime.model,
+                    runtime.thinkingLevel,
+                    it,
+                )
+            }.getOrNull()
+        }
+    }
+
+    override suspend fun chat(request: ChatRequest): String? {
+        val activeClient = client ?: return null
+        val runtime = resolveTaskConfig(
+            task = AiTaskType.CHAT,
+            overrideModel = request.overrideModel,
+            overrideThinkingLevel = request.overrideThinkingLevel,
+        )
+        val systemText = buildString {
+            append("あなたはDiscordサーバーで動く親しみやすく親切なAIアシスタント「${request.botDisplayName}」です。\n")
+            append("- 日本語で自然かつ簡潔に返答してください（必要がない限り長文にしすぎない）。\n")
+            append("- Discordの会話の流れを踏まえて、相手の発言に的確に返答してください。\n")
+            append("- 違反度スコアの変更・BAN・ロール操作などの管理操作は通常の雑談チャットでは実行できません。")
+            append("罰則や違反度についての質問・異議申し立てを求められた場合は、専用の監視ルールに従う必要がある旨を丁寧に案内してください。")
+        }
+        val promptText = buildString {
+            append("サーバー: ${request.guildName} / チャンネル: #${request.channelName}\n")
+            if (request.history.isNotEmpty()) {
+                append("\n## 直近の会話ログ\n")
+                request.history.forEach { h ->
+                    val role = if (h.isBot) "${request.botDisplayName}(Bot)" else h.authorName
+                    append("- $role: ${h.content}\n")
+                }
+            }
+            if (!request.replyToContent.isNullOrBlank()) {
+                append("\n## 返信先メッセージ\n")
+                append("- ${request.replyToAuthorName ?: "不明"}: ${request.replyToContent}\n")
+            }
+            append("\n## 現在のユーザー発言\n")
+            append("${request.userDisplayName}: ${request.userMessage}")
+        }
+
+        val config = GenerateContentConfig.builder()
+            .systemInstruction(Content.fromParts(Part.fromText(systemText)))
+            .thinkingConfig(
+                ThinkingConfig.builder()
+                    .thinkingLevel(runtime.thinkingLevel)
+                    .includeThoughts(false)
+                    .build()
+            )
+            .maxOutputTokens(runtime.maxOutputTokens)
+            .temperature(0.7f)
+            .build()
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val response = activeClient.models.generateContent(runtime.model, promptText, config)
+                response.text()?.trim()?.takeIf { it.isNotEmpty() }
+            }.onFailure {
+                OhagiBot.logger.error(
+                    "Gemini API 通常チャット呼び出しに失敗しました (model={}, thinking={})",
                     runtime.model,
                     runtime.thinkingLevel,
                     it,

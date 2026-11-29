@@ -24,6 +24,7 @@ import jp.simplespace.discord.commands.audio.ByeCommand
 import jp.simplespace.discord.commands.audio.JoinCommand
 import jp.simplespace.discord.commands.audio.RvcCommand
 import jp.simplespace.discord.commands.audio.SetSpeakerCommand
+import jp.simplespace.discord.commands.watch.MissedViolationContextMenu
 import jp.simplespace.discord.commands.watch.TicketCommand
 import jp.simplespace.discord.commands.watch.VoteBanCommand
 import jp.simplespace.discord.commands.watch.WatchCommand
@@ -150,6 +151,9 @@ object OhagiBot {
                 WatchCommand(),
                 VoteBanCommand(),
                 TicketCommand(),
+            )
+            .addContextMenus(
+                MissedViolationContextMenu(),
             )
             .build()
         return commandClient

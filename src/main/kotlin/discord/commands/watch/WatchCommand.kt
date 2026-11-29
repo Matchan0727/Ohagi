@@ -906,8 +906,9 @@ private class WatchAiFeedbackSub : SlashCommand() {
                 .addChoice("適正判定 (CORRECT)", AiFeedbackVerdict.CORRECT.name),
             OptionData(OptionType.NUMBER, "expected_delta", "望ましかったスコア増分（0〜25）", true).setRequiredRange(0.0, 25.0),
             OptionData(OptionType.INTEGER, "event_id", "違反ログのイベントID（#番号）", false),
-            OptionData(OptionType.STRING, "message_text", "見逃し等の場合の発言テキスト（event_id未指定時に必須）", false),
-            OptionData(OptionType.USER, "user", "対象メンバー（event_id未指定時に任意指定）", false),
+            OptionData(OptionType.STRING, "message_id", "見逃し対象のメッセージIDまたはメッセージリンク（自動取得・再審査）", false),
+            OptionData(OptionType.STRING, "message_text", "見逃し等の場合の発言テキスト（event_id・message_id未指定時に必須）", false),
+            OptionData(OptionType.USER, "user", "対象メンバー（event_id・message_id未指定時に任意指定）", false),
             OptionData(OptionType.STRING, "note", "なぜその評価になるかの補足説明（AI学習に有効）", false),
             OptionData(OptionType.BOOLEAN, "apply_diff", "event_id指定時、元スコアとの差分を現在違反度にも補正反映するか", false),
         )
@@ -922,6 +923,7 @@ private class WatchAiFeedbackSub : SlashCommand() {
         val verdict = AiFeedbackVerdict.fromString(event.optString("verdict"))
         val expectedDelta = event.getOption("expected_delta")?.asDouble ?: return
         val eventId = event.getOption("event_id")?.asLong
+        val messageIdInput = event.optString("message_id")?.trim()?.takeIf { it.isNotEmpty() }
         val manualText = event.optString("message_text")?.trim()?.takeIf { it.isNotEmpty() }
         val optUser = event.getOption("user")?.asUser
         val note = event.optString("note")?.trim()?.takeIf { it.isNotEmpty() }
@@ -933,35 +935,80 @@ private class WatchAiFeedbackSub : SlashCommand() {
             return
         }
 
-        val targetId = sourceEvent?.targetId ?: optUser?.let { watchConfigService.getTarget(guild.id, it.id, activeOnly = false)?.id }
-        val target = targetId?.let { watchConfigService.getTargetById(it) }
-        if (target != null && WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
-            replyEph(event, "操作できません", "監視対象者本人は自分の判定に対してフィードバックを登録できません。", Color.RED)
+        if (sourceEvent == null && messageIdInput == null && manualText == null) {
+            replyEph(event, "入力エラー", "`event_id`、`message_id`、または `message_text` のいずれかを指定してください。", Color.RED)
             return
         }
 
-        val messageContent = sourceEvent?.sourceMessageExcerpt ?: manualText
-        if (messageContent.isNullOrBlank()) {
-            replyEph(event, "入力エラー", "`event_id` または `message_text` のいずれかを指定してください。", Color.RED)
-            return
-        }
-        val originalDelta = sourceEvent?.delta ?: 0.0
-
-        val fb = watchAiService.addFeedback(
-            guildId = guild.id,
-            targetId = targetId,
-            scoreEventId = sourceEvent?.id,
-            messageContent = messageContent,
-            contextExcerpt = null,
-            originalDelta = originalDelta,
-            expectedDelta = expectedDelta,
-            verdict = verdict,
-            note = note,
-            reviewerUserId = event.user.id,
-        )
+        val preferredChannel = event.channel as? net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel
 
         event.deferReply(true).queue { hook ->
             OhagiBot.scope.launch {
+                val resolvedMessage = messageIdInput?.let {
+                    WatchOrchestrator.resolveMessageByIdOrLink(guild, it, preferredChannel)
+                }
+                if (messageIdInput != null && resolvedMessage == null) {
+                    hook.editOriginalComponents(
+                        simpleTitleAndDescriptionContainer(
+                            "エラー",
+                            "指定されたメッセージ（`$messageIdInput`）が見つかりませんでした。同じサーバー内のメッセージIDまたはメッセージリンクを指定してください。",
+                            Color.RED,
+                        )
+                    ).useComponentsV2().queue()
+                    return@launch
+                }
+
+                val targetId = sourceEvent?.targetId
+                    ?: optUser?.let { watchConfigService.getTarget(guild.id, it.id, activeOnly = false)?.id }
+                    ?: resolvedMessage?.let { watchConfigService.getTarget(guild.id, it.author.id, activeOnly = false)?.id }
+                val target = targetId?.let { watchConfigService.getTargetById(it) }
+                if (target != null && WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
+                    hook.editOriginalComponents(
+                        simpleTitleAndDescriptionContainer(
+                            "操作できません",
+                            "監視対象者本人は自分の判定に対してフィードバックを登録できません。",
+                            Color.RED,
+                        )
+                    ).useComponentsV2().queue()
+                    return@launch
+                }
+
+                val resolvedMsgText = resolvedMessage?.let { msg ->
+                    buildString {
+                        val content = msg.contentDisplay.trim()
+                        if (content.isNotBlank()) append(content)
+                        if (msg.attachments.isNotEmpty()) {
+                            if (isNotEmpty()) append(" ")
+                            append(msg.attachments.joinToString(" ") { "[添付: ${it.fileName}]" })
+                        }
+                    }.trim().ifBlank { "(添付/メディアメッセージ)" }
+                }
+                val messageContent = sourceEvent?.sourceMessageExcerpt ?: resolvedMsgText ?: manualText
+                if (messageContent.isNullOrBlank()) {
+                    hook.editOriginalComponents(
+                        simpleTitleAndDescriptionContainer(
+                            "入力エラー",
+                            "`event_id`、`message_id`、または `message_text` のいずれかを指定してください。",
+                            Color.RED,
+                        )
+                    ).useComponentsV2().queue()
+                    return@launch
+                }
+                val originalDelta = sourceEvent?.delta ?: 0.0
+
+                val fb = watchAiService.addFeedback(
+                    guildId = guild.id,
+                    targetId = targetId,
+                    scoreEventId = sourceEvent?.id,
+                    messageContent = messageContent,
+                    contextExcerpt = null,
+                    originalDelta = originalDelta,
+                    expectedDelta = expectedDelta,
+                    verdict = verdict,
+                    note = note,
+                    reviewerUserId = event.user.id,
+                )
+
                 var diffNote = ""
                 if (applyDiff && target != null && sourceEvent != null) {
                     val diff = expectedDelta - originalDelta
@@ -986,14 +1033,18 @@ private class WatchAiFeedbackSub : SlashCommand() {
                         target = target,
                         feedback = fb,
                         rawInputText = messageContent,
+                        resolvedMessage = resolvedMessage,
+                        preferredChannel = preferredChannel,
                     )
                     reevalNote = "\n- 🔄 **見逃し再審査**: ${reeval.summaryJa}"
                 }
+                val msgLinkNote = resolvedMessage?.let { "\n- **対象メッセージ**: ${it.jumpUrl}" }.orEmpty()
                 hook.editOriginalComponents(
                     simpleTitleAndDescriptionContainer(
                         "🧠 AIフィードバックを登録しました",
-                        "フィードバック **`#${fb.id}`** を保存しました。以降のAI推論時に Few-shot 事例として自動参照されます。\n" +
-                            "- **評価**: ${verdict.displayName}（元 `$originalDelta` → 望ましい値 `$expectedDelta`）" +
+                        "フィードバック **`#${fb.id}`** を保存しました。以降のAI推論時に Few-shot 事例として自動参照されます。" +
+                            msgLinkNote +
+                            "\n- **評価**: ${verdict.displayName}（元 `$originalDelta` → 望ましい値 `$expectedDelta`）" +
                             diffNote +
                             reevalNote,
                         Color(0x2E, 0xCC, 0x71),

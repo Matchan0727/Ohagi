@@ -62,6 +62,7 @@ object WatchOrchestrator {
     private val DISCORD_MESSAGE_LINK_REGEX = Regex(
         """https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)"""
     )
+    private val DISCORD_SNOWFLAKE_REGEX = Regex("""^\d{17,22}$""")
 
     fun parseDiscordMessageLink(text: String): ParsedDiscordMessageLink? {
         val m = DISCORD_MESSAGE_LINK_REGEX.find(text.trim()) ?: return null
@@ -70,6 +71,38 @@ object WatchOrchestrator {
             channelId = m.groupValues[2],
             messageId = m.groupValues[3],
         )
+    }
+
+    fun extractSnowflakeMessageId(text: String): String? {
+        val trimmed = text.trim()
+        return if (DISCORD_SNOWFLAKE_REGEX.matches(trimmed)) trimmed else null
+    }
+
+    /**
+     * DiscordメッセージリンクまたはメッセージID（Snowflake）から同一サーバー内の実メッセージを取得する。
+     */
+    fun resolveMessageByIdOrLink(
+        guild: Guild,
+        input: String,
+        preferredChannel: GuildMessageChannel? = null,
+    ): Message? {
+        val link = parseDiscordMessageLink(input)
+        if (link != null) {
+            if (link.guildId != guild.id) return null
+            val ch = guild.getChannelById(GuildMessageChannel::class.java, link.channelId) ?: return null
+            return runCatching { ch.retrieveMessageById(link.messageId).complete() }.getOrNull()
+        }
+        val snowflake = extractSnowflakeMessageId(input) ?: return null
+        if (preferredChannel != null) {
+            val found = runCatching { preferredChannel.retrieveMessageById(snowflake).complete() }.getOrNull()
+            if (found != null) return found
+        }
+        for (ch in guild.textChannels) {
+            if (preferredChannel != null && ch.id == preferredChannel.id) continue
+            val found = runCatching { ch.retrieveMessageById(snowflake).complete() }.getOrNull()
+            if (found != null) return found
+        }
+        return null
     }
 
     /**
@@ -81,6 +114,8 @@ object WatchOrchestrator {
         target: WatchTarget,
         feedback: WatchAiFeedback,
         rawInputText: String,
+        resolvedMessage: Message? = null,
+        preferredChannel: GuildMessageChannel? = null,
         aiClient: AiModerationClient? = OhagiBot.aiModerationClient,
     ): MissedFeedbackReevaluationResult {
         val latestTarget = watchConfigService.getTargetById(target.id)
@@ -104,35 +139,39 @@ object WatchOrchestrator {
             )
         }
 
-        // Discordメッセージリンクが入力された場合、同一サーバーの実メッセージと周辺文脈を取得
+        // Discordメッセージリンク・メッセージID・またはコンテキストメニューで渡された実メッセージから本文と周辺文脈を取得
         var resolvedText = rawInputText.trim()
         var sourceChannelId: String? = null
         var sourceMessageId: String? = null
         var channelName = "missed-feedback"
         var contextMessages: List<ContextMessage> = emptyList()
 
-        val link = parseDiscordMessageLink(resolvedText)
-        if (link != null && link.guildId == guild.id) {
-            val ch = guild.getChannelById(GuildMessageChannel::class.java, link.channelId)
-            val fetched = ch?.let {
-                runCatching { it.retrieveMessageById(link.messageId).complete() }.getOrNull()
+        val fetched = resolvedMessage ?: resolveMessageByIdOrLink(guild, resolvedText, preferredChannel)
+        if (fetched != null) {
+            if (fetched.author.id == latestTarget.userId &&
+                watchCycleService.hasViolationForSourceMessage(latestTarget.id, fetched.id)
+            ) {
+                return MissedFeedbackReevaluationResult(
+                    executed = false,
+                    summaryJa = "対象メッセージはすでにAI違反として処罰済みのため、二重加点を防ぐため再審査をスキップしました。",
+                )
             }
-            if (fetched != null) {
-                if (fetched.author.id == latestTarget.userId &&
-                    watchCycleService.hasViolationForSourceMessage(latestTarget.id, fetched.id)
-                ) {
-                    return MissedFeedbackReevaluationResult(
-                        executed = false,
-                        summaryJa = "リンク先のメッセージはすでにAI違反として処罰済みのため、二重加点を防ぐため再審査をスキップしました。",
-                    )
+            val ch = fetched.channel as? GuildMessageChannel
+            channelName = ch?.name ?: fetched.channel.name
+            sourceChannelId = fetched.channel.id
+            sourceMessageId = fetched.id
+            val fetchedText = buildString {
+                val content = fetched.contentDisplay.trim()
+                if (content.isNotBlank()) append(content)
+                if (fetched.attachments.isNotEmpty()) {
+                    if (isNotEmpty()) append(" ")
+                    append(fetched.attachments.joinToString(" ") { "[添付: ${it.fileName}]" })
                 }
-                channelName = ch.name
-                sourceChannelId = ch.id
-                sourceMessageId = fetched.id
-                val fetchedText = fetched.contentDisplay.trim()
-                if (fetchedText.isNotBlank()) {
-                    resolvedText = fetchedText
-                }
+            }.trim()
+            if (fetchedText.isNotBlank()) {
+                resolvedText = fetchedText
+            }
+            if (ch != null) {
                 contextMessages = runCatching {
                     ch.getHistoryBefore(fetched.id, 8)
                         .complete()

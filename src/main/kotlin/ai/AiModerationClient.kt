@@ -200,6 +200,25 @@ data class AppealReviewResult(
     }
 }
 
+data class ChatHistoryMessage(
+    val authorName: String,
+    val isBot: Boolean,
+    val content: String,
+)
+
+data class ChatRequest(
+    val guildName: String,
+    val channelName: String,
+    val botDisplayName: String,
+    val userDisplayName: String,
+    val userMessage: String,
+    val replyToAuthorName: String? = null,
+    val replyToContent: String? = null,
+    val history: List<ChatHistoryMessage> = emptyList(),
+    val overrideModel: String? = null,
+    val overrideThinkingLevel: String? = null,
+)
+
 interface AiModerationClient {
     val isConfigured: Boolean
     fun resolveTaskConfig(
@@ -209,4 +228,5 @@ interface AiModerationClient {
     ): AiTaskRuntimeConfig
     suspend fun evaluate(request: ModerationEvaluationRequest): Pair<ModerationEvaluationResult, String>?
     suspend fun reviewAppeal(request: AppealReviewRequest): Pair<AppealReviewResult, String>?
+    suspend fun chat(request: ChatRequest): String?
 }

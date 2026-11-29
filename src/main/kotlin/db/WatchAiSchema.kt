@@ -23,7 +23,8 @@ enum class AiTaskType(
     val defaultMaxOutputTokens: Int,
 ) {
     MODERATION("moderation", "通常監視判定", "LOW", 1024),
-    APPEAL("appeal", "異議申し立て審査", "MEDIUM", 1536);
+    APPEAL("appeal", "異議申し立て審査", "MEDIUM", 1536),
+    CHAT("chat", "通常AIチャット", "LOW", 1024);
 
     companion object {
         fun fromString(v: String?): AiTaskType? =

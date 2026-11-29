@@ -1,5 +1,6 @@
 package jp.simplespace.watch
 
+import jp.simplespace.ai.AiChatService
 import jp.simplespace.ai.AppealReviewRequest
 import jp.simplespace.ai.ContextMessage
 import jp.simplespace.db.AiTaskType
@@ -20,6 +21,12 @@ import java.util.Locale
 object WatchAppealService {
     private const val APPEAL_COOLDOWN_MILLIS = 30_000L
     private val EVENT_ID_REGEX = Regex("""#(\d{1,12})""")
+    private val APPEAL_INTENT_KEYWORDS = listOf(
+        "異議", "不服", "違反", "罰則", "処罰", "ペナルティ", "スコア", "減点", "減額", "撤回",
+        "取り消", "取消", "誤爆", "誤判定", "見直", "再審査", "審査", "納得いか", "納得でき",
+        "なんで増", "なぜ増", "増えた理由", "減らして", "下げて", "ban", "バン", "プログレスバー",
+        "違反度", "許して", "冗談だった", "ネタだった", "引用", "冤罪",
+    )
 
     fun isAddressedToBot(message: Message): Boolean {
         val selfUser = message.jda.selfUser
@@ -35,6 +42,14 @@ object WatchAppealService {
 
     internal fun extractMentionedEventId(text: String): Long? =
         EVENT_ID_REGEX.find(text)?.groupValues?.getOrNull(1)?.toLongOrNull()
+
+    internal fun looksLikeAppealIntent(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        if (extractMentionedEventId(trimmed) != null) return true
+        val lower = trimmed.lowercase()
+        return APPEAL_INTENT_KEYWORDS.any { lower.contains(it) }
+    }
 
     /**
      * 監視対象者による Bot へのメンション／返信を検知し、罰則理由の説明または厳格な異議審査を行う。
@@ -65,19 +80,12 @@ object WatchAppealService {
             .trim()
         if (cleanedText.isBlank()) return false
 
-        // 連投クールダウン（30秒）
-        val now = System.currentTimeMillis()
-        val lastAppealAt = watchAiService.getLastAppealTimestamp(guild.id, target.id)
-        if (lastAppealAt != null && now - lastAppealAt < APPEAL_COOLDOWN_MILLIS) {
-            val remainSec = ((APPEAL_COOLDOWN_MILLIS - (now - lastAppealAt)) / 1000L).coerceAtLeast(1L)
-            message.replyComponents(
-                simpleTitleAndDescriptionContainer(
-                    "⏳ クールダウン中",
-                    "異議申し立て・理由確認は連続で実行できません。あと **${remainSec}秒** 待ってから再度お試しください。",
-                    Color.GRAY,
-                )
-            ).setAllowedMentions(emptyList()).useComponentsV2().queue()
-            return true
+        val chatEnabled = AiChatService.isFeatureEnabled(guild.id)
+        val hasAppealHint = looksLikeAppealIntent(cleanedText)
+
+        // 通常AIチャットが有効で、Botの通常チャット返答への返信かつ異議・罰則キーワードを含まない場合は通常チャットへ譲る
+        if (chatEnabled && AiChatService.isBotChatMessage(message.referencedMessage?.id) && !hasAppealHint) {
+            return false
         }
 
         // 直近のAI違反イベントを収集（#ID明示指定があれば優先して含める）
@@ -91,11 +99,33 @@ object WatchAppealService {
         }
 
         if (recentViolations.isEmpty()) {
+            // 通常チャット有効時、罰則・異議の意図が見られない雑談は通常チャットへ流す
+            if (chatEnabled && !hasAppealHint) {
+                return false
+            }
             message.replyComponents(
                 simpleTitleAndDescriptionContainer(
                     "⚖️ 罰則記録なし",
                     "現在の第${cycle.cycleNumber}サイクルでは、AIによる違反（罰則）記録はまだありません（現在違反度: **${String.format(Locale.US, "%.1f", cycle.currentScore)}%**）。",
                     Color(0x36, 0xB8, 0xFA),
+                )
+            ).setAllowedMentions(emptyList()).useComponentsV2().queue()
+            return true
+        }
+
+        // 連投クールダウン（30秒）— 通常チャット有効時に異議意図のない雑談までブロックしない
+        val now = System.currentTimeMillis()
+        val lastAppealAt = watchAiService.getLastAppealTimestamp(guild.id, target.id)
+        if (lastAppealAt != null && now - lastAppealAt < APPEAL_COOLDOWN_MILLIS) {
+            if (chatEnabled && !hasAppealHint) {
+                return false
+            }
+            val remainSec = ((APPEAL_COOLDOWN_MILLIS - (now - lastAppealAt)) / 1000L).coerceAtLeast(1L)
+            message.replyComponents(
+                simpleTitleAndDescriptionContainer(
+                    "⏳ クールダウン中",
+                    "異議申し立て・理由確認は連続で実行できません。あと **${remainSec}秒** 待ってから再度お試しください。",
+                    Color.GRAY,
                 )
             ).setAllowedMentions(emptyList()).useComponentsV2().queue()
             return true
