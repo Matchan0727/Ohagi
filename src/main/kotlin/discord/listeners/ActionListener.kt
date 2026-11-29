@@ -5,6 +5,7 @@ import jp.simplespace.db.FeatureKey
 import jp.simplespace.discord.OhagiBot
 import jp.simplespace.discord.utils.simpleTitleAndDescriptionContainer
 import jp.simplespace.guildFeatureService
+import jp.simplespace.watch.WatchPermissions
 import kotlinx.coroutines.launch
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent
 import net.dv8tion.jda.api.hooks.ListenerAdapter
@@ -41,12 +42,18 @@ class ActionListener : ListenerAdapter() {
         event: ButtonInteractionEvent,
         generator: suspend () -> net.dv8tion.jda.api.components.container.Container,
     ) {
-        val guildId = event.guild?.id
-        if (guildId == null || !guildFeatureService.isEnabled(guildId, FeatureKey.CALENDAR)) {
+        val allowed = guildFeatureService.isAllowedForInteraction(
+            guildId = event.guild?.id,
+            userId = event.user.id,
+            isUserIntegration = event.integrationOwners.isUserIntegration,
+            isBotOwner = WatchPermissions.isBotOwner(event.user.id),
+            feature = FeatureKey.CALENDAR,
+        )
+        if (!allowed) {
             event.replyComponents(
                 simpleTitleAndDescriptionContainer(
                     "利用できません",
-                    "このサーバーでは `/calendar` 機能が無効になっています。",
+                    "この環境では `/calendar` 機能が無効になっています。",
                     Color.RED,
                 )
             )

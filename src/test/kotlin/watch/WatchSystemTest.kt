@@ -761,5 +761,8 @@ class WatchSystemTest {
         jp.simplespace.ai.AiChatService.rememberBotChatMessage("bot_chat_msg_1")
         assertTrue(jp.simplespace.ai.AiChatService.isBotChatMessage("bot_chat_msg_1"))
         assertFalse(jp.simplespace.ai.AiChatService.isBotChatMessage("unrelated_msg"))
+
+        // ユーザーインストール時の許可スコープキー形式
+        assertEquals("user:12345", jp.simplespace.db.GuildFeatureService.userScopeKey("12345"))
     }
 }

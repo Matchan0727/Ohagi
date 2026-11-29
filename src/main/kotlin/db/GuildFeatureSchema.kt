@@ -53,6 +53,12 @@ data class GuildFeature(
 )
 
 class GuildFeatureService(private val database: Database) {
+    companion object {
+        const val USER_SCOPE_PREFIX = "user:"
+
+        fun userScopeKey(userId: String): String = "$USER_SCOPE_PREFIX$userId"
+    }
+
     object GuildFeatures : Table("guild_features") {
         val guildId = varchar("guild_id", 64)
         val featureKey = varchar("feature_key", 64)
@@ -86,6 +92,23 @@ class GuildFeatureService(private val database: Database) {
         return isEnabled(guildId, feature.key)
     }
 
+    fun isUserEnabled(userId: String, feature: FeatureKey): Boolean {
+        return isEnabled(userScopeKey(userId), feature.key)
+    }
+
+    fun isAllowedForInteraction(
+        guildId: String?,
+        userId: String,
+        isUserIntegration: Boolean,
+        isBotOwner: Boolean,
+        feature: FeatureKey,
+    ): Boolean {
+        if (isUserIntegration || guildId == null) {
+            return isBotOwner || isUserEnabled(userId, feature)
+        }
+        return isEnabled(guildId, feature)
+    }
+
     fun isEnabled(guildId: String, featureKey: String): Boolean {
         return cache.computeIfAbsent(guildId to featureKey) {
             transaction(database) {
@@ -96,6 +119,10 @@ class GuildFeatureService(private val database: Database) {
                     ?: false
             }
         }
+    }
+
+    fun setUserEnabled(userId: String, feature: FeatureKey, enabled: Boolean, updatedBy: String): GuildFeature {
+        return setEnabled(userScopeKey(userId), feature, enabled, updatedBy)
     }
 
     fun setEnabled(guildId: String, feature: FeatureKey, enabled: Boolean, updatedBy: String): GuildFeature {
@@ -144,5 +171,14 @@ class GuildFeatureService(private val database: Database) {
         GuildFeatures.selectAll()
             .where { (GuildFeatures.featureKey eq feature.key) and (GuildFeatures.enabled eq true) }
             .map { it[GuildFeatures.guildId] }
+            .filterNot { it.startsWith(USER_SCOPE_PREFIX) }
+    }
+
+    fun listEnabledUsers(feature: FeatureKey): List<String> = transaction(database) {
+        GuildFeatures.selectAll()
+            .where { (GuildFeatures.featureKey eq feature.key) and (GuildFeatures.enabled eq true) }
+            .map { it[GuildFeatures.guildId] }
+            .filter { it.startsWith(USER_SCOPE_PREFIX) }
+            .map { it.removePrefix(USER_SCOPE_PREFIX) }
     }
 }
