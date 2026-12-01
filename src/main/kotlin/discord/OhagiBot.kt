@@ -25,6 +25,7 @@ import jp.simplespace.discord.commands.audio.JoinCommand
 import jp.simplespace.discord.commands.audio.RvcCommand
 import jp.simplespace.discord.commands.audio.SetSpeakerCommand
 import jp.simplespace.discord.commands.watch.ExternalReportContextMenu
+import jp.simplespace.discord.commands.watch.MessageEvaluationContextMenu
 import jp.simplespace.discord.commands.watch.MissedViolationContextMenu
 import jp.simplespace.discord.commands.watch.TicketCommand
 import jp.simplespace.discord.commands.watch.VoteBanCommand
@@ -156,6 +157,7 @@ object OhagiBot {
             .addContextMenus(
                 MissedViolationContextMenu(),
                 ExternalReportContextMenu(),
+                MessageEvaluationContextMenu(),
             )
             .build()
         return commandClient

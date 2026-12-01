@@ -42,6 +42,7 @@ class ExternalReportContextMenu : MessageContextMenu() {
         val activeTargets = watchConfigService.listActiveTargetsByUserId(msg.author.id)
         val candidates = activeTargets.mapNotNull { target ->
             if (!WatchPermissions.isFeatureEnabled(target.guildId)) return@mapNotNull null
+            if (watchConfigService.isHiddenTarget(target.id)) return@mapNotNull null
             val watchGuild = event.jda.getGuildById(target.guildId) ?: return@mapNotNull null
             val cycle = target.currentCycleId?.let { watchCycleService.getCycleById(it) } ?: return@mapNotNull null
             if (cycle.status != WatchCycleStatus.ACTIVE) return@mapNotNull null

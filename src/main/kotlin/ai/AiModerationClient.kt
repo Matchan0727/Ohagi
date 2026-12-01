@@ -136,6 +136,9 @@ data class AppealReviewRequest(
     val alreadyReviewedEventIds: Set<Long>,
     val contextMessages: List<ContextMessage>,
     val appealMessage: String,
+    val repliedMessageExcerpt: String? = null,
+    val repliedMatchedEventId: Long? = null,
+    val advocateDisplayName: String? = null,
     val overrideModel: String? = null,
     val overrideThinkingLevel: String? = null,
 )
@@ -166,6 +169,7 @@ data class AppealReviewResult(
         targetEvent: WatchScoreEvent?,
         alreadyReviewed: Boolean,
         maxDeltaPerEval: Double,
+        isThirdParty: Boolean = false,
     ): Pair<AppealDecision, Double> {
         val dec = resolvedDecision()
         return when (dec) {
@@ -192,6 +196,8 @@ data class AppealReviewResult(
                 }
             }
             AppealDecision.ESCALATED -> {
+                // 第三者メンバーからの指摘で監視対象ユーザーへ加重ペナルティを科してはならない
+                if (isThirdParty) return AppealDecision.UPHELD to 0.0
                 val cap = minOf(10.0, maxDeltaPerEval.coerceAtLeast(0.0))
                 val penalty = scoreAdjustment.coerceIn(0.0, cap)
                 if (penalty <= 0.0) AppealDecision.UPHELD to 0.0 else AppealDecision.ESCALATED to penalty

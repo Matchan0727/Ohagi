@@ -10,6 +10,7 @@ import jp.simplespace.db.AiTaskType
 import jp.simplespace.db.AiWeightHint
 import jp.simplespace.db.ReportPunishment
 import jp.simplespace.db.WatchAiRule
+import jp.simplespace.db.WatchMessageType
 import jp.simplespace.db.WatchRoleCounter
 import jp.simplespace.db.WatchScoreEventType
 import jp.simplespace.db.WatchTargetReportConfig
@@ -50,6 +51,7 @@ class WatchCommand : SlashCommand() {
             WatchTargetAddSub(),
             WatchTargetRemoveSub(),
             WatchTargetListSub(),
+            WatchTargetStatusSub(),
             WatchTargetReportConfigSub(),
             // config グループ
             WatchConfigShowSub(),
@@ -58,6 +60,7 @@ class WatchCommand : SlashCommand() {
             WatchConfigDecaySub(),
             WatchConfigVoteSub(),
             WatchConfigAiSub(),
+            WatchConfigMentionSub(),
             // score グループ
             WatchScoreAdjustSub(),
             // ai グループ
@@ -97,6 +100,7 @@ private class WatchTargetAddSub : SlashCommand() {
             OptionData(OptionType.CHANNEL, "channel", "このメンバー専用のステータスチャンネル（省略時はサーバーデフォルト）", false)
                 .setChannelTypes(ChannelType.TEXT),
             OptionData(OptionType.STRING, "note", "対象者の特徴メモ（AI判定の参考情報）", false),
+            OptionData(OptionType.BOOLEAN, "hidden", "隠れ監視モード（BANなし・100%超過可・専用ch非表示）にするか", false),
         )
     }
 
@@ -113,6 +117,7 @@ private class WatchTargetAddSub : SlashCommand() {
         }
         val dedicatedChannel = event.getOption("channel")?.asChannel
         val note = event.optString("note")?.trim()?.takeIf { it.isNotEmpty() }
+        val hidden = event.getOption("hidden")?.asBoolean ?: false
 
         event.deferReply(true).queue { hook ->
             OhagiBot.scope.launch {
@@ -122,11 +127,19 @@ private class WatchTargetAddSub : SlashCommand() {
                     dedicatedChannelId = dedicatedChannel?.id,
                     personaNote = note,
                     actorUserId = event.user.id,
+                    hidden = hidden,
                 )
                 val desc = buildString {
-                    append("<@${targetUser.id}> を監視対象に登録しました（第${result.cycle.cycleNumber}サイクル開始）。")
-                    if (dedicatedChannel != null) {
-                        append("\n- **専用チャンネル**: <#${dedicatedChannel.id}>")
+                    if (hidden) {
+                        append("<@${targetUser.id}> を **🕵️ 隠れ監視対象（評価専用／デモモード）** として登録しました（第${result.cycle.cycleNumber}サイクル開始）。")
+                        append("\n- 違反度が **100%を超えても BAN されません**（100%超過で累積記録）")
+                        append("\n- 専用チャンネルへのステータスカード表示は行われません")
+                        append("\n- ステータスカードの確認: `/watch target status`")
+                    } else {
+                        append("<@${targetUser.id}> を監視対象に登録しました（第${result.cycle.cycleNumber}サイクル開始）。")
+                        if (dedicatedChannel != null) {
+                            append("\n- **専用チャンネル**: <#${dedicatedChannel.id}>")
+                        }
                     }
                     if (!note.isNullOrBlank()) {
                         append("\n- **特徴メモ**: $note")
@@ -136,7 +149,11 @@ private class WatchTargetAddSub : SlashCommand() {
                     }
                 }
                 hook.editOriginalComponents(
-                    simpleTitleAndDescriptionContainer("🛡️ 監視対象を登録しました", desc, Color(0x2E, 0xCC, 0x71))
+                    simpleTitleAndDescriptionContainer(
+                        if (hidden) "🕵️ 隠れ監視対象を登録しました" else "🛡️ 監視対象を登録しました",
+                        desc,
+                        Color(0x2E, 0xCC, 0x71),
+                    )
                 ).setAllowedMentions(emptyList()).useComponentsV2().queue()
             }
         }
@@ -200,14 +217,64 @@ private class WatchTargetListSub : SlashCommand() {
                 targets.forEach { t ->
                     val cycle = t.currentCycleId?.let { watchCycleService.getCycleById(it) }
                     val scoreStr = String.format(Locale.US, "%.1f%%", cycle?.currentScore ?: 0.0)
-                    val chId = watchConfigService.resolveStatusChannelId(t, config)
-                    val chMention = chId?.let { "<#$it>" } ?: "未設定"
-                    val banCount = watchCycleService.countBansByTarget(t.id)
-                    append("- <@${t.userId}> | 違反度: **$scoreStr** | 状態: `${cycle?.status?.name ?: "N/A"}` | BAN: **${banCount}回** | ch: $chMention\n")
+                    val isHidden = watchConfigService.isHiddenTarget(t.id)
+                    if (isHidden) {
+                        append("- <@${t.userId}> | 🕵️ **隠れ監視** | 違反度: **$scoreStr** | 状態: `${cycle?.status?.name ?: "N/A"}` | `/watch target status` で確認\n")
+                    } else {
+                        val chId = watchConfigService.resolveStatusChannelId(t, config)
+                        val chMention = chId?.let { "<#$it>" } ?: "未設定"
+                        val banCount = watchCycleService.countBansByTarget(t.id)
+                        append("- <@${t.userId}> | 🛡️ 通常 | 違反度: **$scoreStr** | 状態: `${cycle?.status?.name ?: "N/A"}` | BAN: **${banCount}回** | ch: $chMention\n")
+                    }
                 }
             }.trim()
         }
         replyEph(event, "🛡️ 監視対象メンバー一覧", desc, Color(0x36, 0xB8, 0xFA))
+    }
+}
+
+private class WatchTargetStatusSub : SlashCommand() {
+    init {
+        name = "status"
+        help = "監視対象（隠れ監視対象含む）のステータスカードを自分だけに表示します。"
+        subcommandGroup = targetGroup()
+        options = listOf(
+            OptionData(OptionType.USER, "user", "ステータスカードを確認する監視対象メンバー", true),
+        )
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        guild!!
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val targetUser = event.getOption("user")?.asUser ?: return
+        val target = watchConfigService.getTarget(guild.id, targetUser.id, activeOnly = false)
+        if (target == null) {
+            replyEph(event, "エラー", "<@${targetUser.id}> は監視対象に登録されていません。", Color.RED)
+            return
+        }
+        if (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
+            replyEph(event, "操作できません", "監視対象者本人は自分の隠れ監視ステータスを確認できません。", Color.RED)
+            return
+        }
+        val cycle = target.currentCycleId?.let { watchCycleService.getCycleById(it) }
+            ?: watchCycleService.getLatestCycleByTarget(target.id)
+        if (cycle == null) {
+            replyEph(event, "エラー", "対象の監視サイクルが見つかりません。", Color.RED)
+            return
+        }
+
+        event.deferReply(true).queue { hook ->
+            OhagiBot.scope.launch {
+                val (container, _) = jp.simplespace.watch.StatusBoardService.buildEphemeralStatusCard(guild, target, cycle)
+                hook.editOriginalComponents(container)
+                    .setAllowedMentions(emptyList())
+                    .useComponentsV2()
+                    .queue()
+            }
+        }
     }
 }
 
@@ -564,6 +631,100 @@ private class WatchConfigAiSub : SlashCommand() {
             "- AI自動判定: **${if (updated.aiEnabled) "ON" else "OFF"}**\n" +
                 "- 感度倍率: **${updated.aiSensitivity}x** | 1回上限: **${updated.aiMaxDeltaPerEval}%**\n" +
                 "- チケット提案モード: **`${updated.aiAutoTicketMode.name}`**",
+            Color(0x2E, 0xCC, 0x71),
+        )
+    }
+}
+
+private class WatchConfigMentionSub : SlashCommand() {
+    init {
+        name = "mention"
+        help = "Watchシステムの公開メッセージごとに付与するメンション（@everyone / @here / @ロール等）を設定・確認します。"
+        subcommandGroup = configGroup()
+        val typeOpt = OptionData(OptionType.STRING, "message_type", "設定対象のメッセージ種別（省略時は一覧表示）", false)
+            .addChoice("すべての公開メッセージを一括設定 (ALL)", "ALL")
+        WatchMessageType.entries.forEach { t ->
+            typeOpt.addChoice("${t.displayName} (${t.key})", t.key)
+        }
+        options = listOf(
+            typeOpt,
+            OptionData(OptionType.STRING, "preset", "定型メンション（NONE で解除）", false)
+                .addChoice("なし / 解除 (NONE)", "NONE")
+                .addChoice("@everyone", "@everyone")
+                .addChoice("@here", "@here"),
+            OptionData(OptionType.ROLE, "role", "メンションするロール（@ロール）", false),
+            OptionData(OptionType.ROLE, "role2", "追加でメンションするロール2（任意）", false),
+            OptionData(OptionType.USER, "user", "メンションするユーザー（任意）", false),
+            OptionData(OptionType.STRING, "custom", "自由記述のメンション文字列（例: @here <@&ロールID>）", false),
+        )
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        guild!!
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val typeRaw = event.optString("message_type")?.trim()?.takeIf { it.isNotEmpty() }
+        val preset = event.optString("preset")?.trim()?.takeIf { it.isNotEmpty() }
+        val role = event.getOption("role")?.asRole
+        val role2 = event.getOption("role2")?.asRole
+        val user = event.getOption("user")?.asUser
+        val custom = event.optString("custom")?.trim()?.takeIf { it.isNotEmpty() }
+
+        val hasModifyArgs = preset != null || role != null || role2 != null || user != null || custom != null
+        if (typeRaw == null || !hasModifyArgs) {
+            val currentMap = watchConfigService.listMessageMentions(guild.id)
+            val body = buildString {
+                WatchMessageType.entries.forEach { t ->
+                    val m = currentMap[t]
+                    val label = if (m != null) "`$m`" else "なし"
+                    append("- **${t.displayName}** (`${t.key}`): $label\n")
+                }
+                append("\n-# 例: `/watch config mention message_type:report_vote_start preset:@here role:@モデレーター`")
+                append("\n-# 解除: `/watch config mention message_type:report_vote_start preset:NONE`")
+            }.trim()
+            replyEph(event, "🔔 Watch公開メッセージのメンション設定一覧", body, Color(0x36, 0xB8, 0xFA))
+            return
+        }
+
+        val mentionValue: String? = if (preset.equals("NONE", ignoreCase = true) && role == null && role2 == null && user == null && custom == null) {
+            null
+        } else {
+            buildList {
+                if (preset != null && !preset.equals("NONE", ignoreCase = true)) add(preset)
+                if (role != null) add(role.asMention)
+                if (role2 != null) add(role2.asMention)
+                if (user != null) add(user.asMention)
+                if (custom != null) add(custom)
+            }.distinct().joinToString(" ").trim().takeIf { it.isNotEmpty() }
+        }
+
+        val targetsToUpdate = if (typeRaw.equals("ALL", ignoreCase = true)) {
+            WatchMessageType.entries
+        } else {
+            val single = WatchMessageType.fromKey(typeRaw)
+            if (single == null) {
+                replyEph(event, "入力エラー", "不明なメッセージ種別 `$typeRaw` です。", Color.RED)
+                return
+            }
+            listOf(single)
+        }
+
+        targetsToUpdate.forEach { t ->
+            watchConfigService.setMessageMention(guild.id, t, mentionValue)
+        }
+
+        val scopeLabel = if (typeRaw.equals("ALL", ignoreCase = true)) {
+            "すべての公開メッセージ（${targetsToUpdate.size}種）"
+        } else {
+            "**${targetsToUpdate.first().displayName}** (`${targetsToUpdate.first().key}`)"
+        }
+        val valueLabel = if (mentionValue != null) "`$mentionValue`" else "**なし（解除）**"
+        replyEph(
+            event,
+            "🔔 メンション設定を更新しました",
+            "- **対象**: $scopeLabel\n- **設定値**: $valueLabel",
             Color(0x2E, 0xCC, 0x71),
         )
     }

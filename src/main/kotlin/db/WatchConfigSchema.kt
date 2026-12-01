@@ -14,6 +14,28 @@ import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 
+enum class WatchMessageType(
+    val key: String,
+    val displayName: String,
+) {
+    STATUS_BOARD("status_board", "ステータスカード新規投稿"),
+    VOTE_BAN_START("vote_ban_start", "メンバー投票BAN開始"),
+    REPORT_VOTE_START("report_vote_start", "違反報告・処罰投票開始"),
+    BAN_WARNING("ban_warning", "処刑宣告・遺言待機通知"),
+    BAN_EXECUTED("ban_executed", "BAN執行完了通知"),
+    BAN_ERROR("ban_error", "BAN執行エラー通知"),
+    REJOIN_RESTORE("rejoin_restore", "再参加＆ロール復元通知"),
+    TICKET_SUGGESTION("ticket_suggestion", "AI処刑チケット承認提案"),
+    TICKET_ISSUED("ticket_issued", "処刑チケット発行通知（全体／DM不可時）"),
+    TICKET_EXECUTED("ticket_executed", "処刑チケット行使通知"),
+    APPEAL_REPLY("appeal_reply", "異議申し立て・第三者再審査の返信");
+
+    companion object {
+        fun fromKey(key: String?): WatchMessageType? =
+            entries.firstOrNull { it.key.equals(key?.trim(), ignoreCase = true) || it.name.equals(key?.trim(), ignoreCase = true) }
+    }
+}
+
 enum class AiAutoTicketMode {
     OFF,
     APPROVAL,
@@ -119,6 +141,8 @@ data class WatchRoleCounter(
 
 class WatchConfigService(private val database: Database) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val hiddenTargetCache = java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
+    private val messageMentionCache = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, String>()
 
     object WatchGuildConfigs : Table("watch_guild_configs") {
         val guildId = varchar("guild_id", 64)
@@ -195,9 +219,34 @@ class WatchConfigService(private val database: Database) {
         override val primaryKey = PrimaryKey(targetId)
     }
 
+    object WatchTargetModes : Table("watch_target_modes") {
+        val targetId = long("target_id")
+        val guildId = varchar("guild_id", 64).index("idx_watch_target_modes_guild")
+        val hidden = bool("hidden").default(false)
+        val updatedAt = long("updated_at")
+
+        override val primaryKey = PrimaryKey(targetId)
+    }
+
+    object WatchMessageMentions : Table("watch_message_mentions") {
+        val guildId = varchar("guild_id", 64)
+        val messageType = varchar("message_type", 32)
+        val mentionText = varchar("mention_text", 256)
+        val updatedAt = long("updated_at")
+
+        override val primaryKey = PrimaryKey(guildId, messageType)
+    }
+
     init {
         transaction(database) {
-            SchemaUtils.create(WatchGuildConfigs, WatchTargets, WatchTargetRoleCounters, WatchTargetReportConfigs)
+            SchemaUtils.create(
+                WatchGuildConfigs,
+                WatchTargets,
+                WatchTargetRoleCounters,
+                WatchTargetReportConfigs,
+                WatchTargetModes,
+                WatchMessageMentions,
+            )
         }
     }
 
@@ -534,6 +583,106 @@ class WatchConfigService(private val database: Database) {
         transaction(database) {
             WatchTargetReportConfigs.deleteWhere { WatchTargetReportConfigs.targetId eq targetId }
         }
+    }
+
+    fun isHiddenTarget(targetId: Long): Boolean {
+        return hiddenTargetCache.computeIfAbsent(targetId) {
+            transaction(database) {
+                WatchTargetModes.selectAll()
+                    .where { WatchTargetModes.targetId eq targetId }
+                    .singleOrNull()
+                    ?.get(WatchTargetModes.hidden)
+                    ?: false
+            }
+        }
+    }
+
+    fun setTargetHidden(guildId: String, targetId: Long, hidden: Boolean) {
+        val now = System.currentTimeMillis()
+        transaction(database) {
+            val exists = !WatchTargetModes.selectAll()
+                .where { WatchTargetModes.targetId eq targetId }
+                .empty()
+            if (exists) {
+                WatchTargetModes.update({ WatchTargetModes.targetId eq targetId }) {
+                    it[WatchTargetModes.hidden] = hidden
+                    it[WatchTargetModes.updatedAt] = now
+                }
+            } else {
+                WatchTargetModes.insert {
+                    it[WatchTargetModes.targetId] = targetId
+                    it[WatchTargetModes.guildId] = guildId
+                    it[WatchTargetModes.hidden] = hidden
+                    it[WatchTargetModes.updatedAt] = now
+                }
+            }
+        }
+        hiddenTargetCache[targetId] = hidden
+    }
+
+    fun getMessageMention(guildId: String, type: WatchMessageType): String? {
+        val cached = messageMentionCache.computeIfAbsent(guildId to type.key) {
+            transaction(database) {
+                WatchMessageMentions.selectAll()
+                    .where {
+                        (WatchMessageMentions.guildId eq guildId) and
+                            (WatchMessageMentions.messageType eq type.key)
+                    }
+                    .singleOrNull()
+                    ?.get(WatchMessageMentions.mentionText)
+                    ?.trim()
+                    .orEmpty()
+            }
+        }
+        return cached.takeIf { it.isNotEmpty() }
+    }
+
+    fun setMessageMention(guildId: String, type: WatchMessageType, mentionText: String?) {
+        val cleaned = mentionText?.trim()?.take(256).orEmpty()
+        val now = System.currentTimeMillis()
+        transaction(database) {
+            if (cleaned.isEmpty()) {
+                WatchMessageMentions.deleteWhere {
+                    (WatchMessageMentions.guildId eq guildId) and
+                        (WatchMessageMentions.messageType eq type.key)
+                }
+            } else {
+                val exists = !WatchMessageMentions.selectAll()
+                    .where {
+                        (WatchMessageMentions.guildId eq guildId) and
+                            (WatchMessageMentions.messageType eq type.key)
+                    }
+                    .empty()
+                if (exists) {
+                    WatchMessageMentions.update({
+                        (WatchMessageMentions.guildId eq guildId) and
+                            (WatchMessageMentions.messageType eq type.key)
+                    }) {
+                        it[WatchMessageMentions.mentionText] = cleaned
+                        it[WatchMessageMentions.updatedAt] = now
+                    }
+                } else {
+                    WatchMessageMentions.insert {
+                        it[WatchMessageMentions.guildId] = guildId
+                        it[WatchMessageMentions.messageType] = type.key
+                        it[WatchMessageMentions.mentionText] = cleaned
+                        it[WatchMessageMentions.updatedAt] = now
+                    }
+                }
+            }
+        }
+        messageMentionCache[guildId to type.key] = cleaned
+    }
+
+    fun listMessageMentions(guildId: String): Map<WatchMessageType, String> = transaction(database) {
+        WatchMessageMentions.selectAll()
+            .where { WatchMessageMentions.guildId eq guildId }
+            .mapNotNull { row ->
+                val type = WatchMessageType.fromKey(row[WatchMessageMentions.messageType]) ?: return@mapNotNull null
+                val text = row[WatchMessageMentions.mentionText].trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                type to text
+            }
+            .toMap()
     }
 
     private fun ResultRow.toTargetReportConfig(): WatchTargetReportConfig = WatchTargetReportConfig(

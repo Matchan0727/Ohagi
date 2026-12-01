@@ -49,6 +49,9 @@ object VoteBanService {
         if (!config.voteEnabled) {
             return StartVoteResult(false, "このサーバーではメンバー投票BAN機能が無効になっています。")
         }
+        if (watchConfigService.isHiddenTarget(target.id)) {
+            return StartVoteResult(false, "隠れ監視対象メンバーは投票BANの対象外です。")
+        }
         if (initiatorUserId == target.userId) {
             return StartVoteResult(false, "監視対象者本人が自分に対する投票を発議することはできません。")
         }
@@ -91,10 +94,12 @@ object VoteBanService {
         val tally = watchVoteTicketService.castBallot(vote.id, initiatorUserId, VoteChoice.YES)
         val container = buildVoteContainer(vote, target, tally, config.voteMinYesVotes, config.votePassRatio)
         val sent = runCatching {
-            postChannel.sendMessageComponents(container)
-                .setAllowedMentions(emptyList())
-                .useComponentsV2()
-                .complete()
+            WatchMentionHelper.sendContainer(
+                channel = postChannel,
+                guildId = guild.id,
+                type = jp.simplespace.db.WatchMessageType.VOTE_BAN_START,
+                container = container,
+            ).complete()
         }.onFailure {
             OhagiBot.logger.error("投票メッセージ送信エラー: voteId={}", vote.id, it)
         }.getOrNull()
@@ -128,6 +133,9 @@ object VoteBanService {
         val config = watchConfigService.getOrCreateConfig(guild.id)
         if (!config.voteEnabled) {
             return StartVoteResult(false, "このサーバーではメンバー投票機能が無効になっています。")
+        }
+        if (watchConfigService.isHiddenTarget(target.id)) {
+            return StartVoteResult(false, "隠れ監視対象メンバーは報告投票の対象外です。")
         }
         if (reporterUserId == target.userId) {
             return StartVoteResult(false, "監視対象者本人が自分を報告することはできません。")
@@ -179,10 +187,12 @@ object VoteBanService {
         val tally = watchVoteTicketService.castBallot(vote.id, reporterUserId, VoteChoice.YES)
         val container = buildVoteContainer(vote, target, tally, config.voteMinYesVotes, config.votePassRatio, report)
         val sent = runCatching {
-            postChannel.sendMessageComponents(container)
-                .setAllowedMentions(emptyList())
-                .useComponentsV2()
-                .complete()
+            WatchMentionHelper.sendContainer(
+                channel = postChannel,
+                guildId = guild.id,
+                type = jp.simplespace.db.WatchMessageType.REPORT_VOTE_START,
+                container = container,
+            ).complete()
         }.onFailure {
             OhagiBot.logger.error("報告投票メッセージ送信エラー: voteId={}", vote.id, it)
         }.getOrNull()

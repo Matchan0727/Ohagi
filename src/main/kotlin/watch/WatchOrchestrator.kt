@@ -287,17 +287,19 @@ object WatchOrchestrator {
         dedicatedChannelId: String?,
         personaNote: String?,
         actorUserId: String,
+        hidden: Boolean = false,
     ): TargetRegistrationResult = withTargetLock(guild.id, userId) {
         val config = watchConfigService.getOrCreateConfig(guild.id)
         val target = watchConfigService.upsertTarget(
             guildId = guild.id,
             userId = userId,
-            dedicatedChannelId = dedicatedChannelId,
+            dedicatedChannelId = if (hidden) null else dedicatedChannelId,
             personaNote = personaNote,
             createdBy = actorUserId,
         )
+        watchConfigService.setTargetHidden(guild.id, target.id, hidden)
 
-        val resolvedChannelId = watchConfigService.resolveStatusChannelId(target, config)
+        val resolvedChannelId = if (hidden) null else watchConfigService.resolveStatusChannelId(target, config)
         val existingCycle = target.currentCycleId?.let { watchCycleService.getCycleById(it) }
             ?.takeIf { it.status == WatchCycleStatus.ACTIVE || it.status == WatchCycleStatus.PENDING_BAN }
 
@@ -307,20 +309,22 @@ object WatchOrchestrator {
             created
         }
 
-        if (resolvedChannelId != null) {
+        if (!hidden && resolvedChannelId != null) {
             StatusBoardService.upsertStatusBoard(guild, target, cycle, forceNewMessage = existingCycle == null)
         }
 
         val warnings = mutableListOf<String>()
-        if (resolvedChannelId == null) {
-            warnings += "専用チャンネルが未設定です。`/watch config channel` で設定するとプログレスバーが表示されます。"
-        }
-        if (!guild.selfMember.hasPermission(Permission.BAN_MEMBERS)) {
-            warnings += "Botに `BAN_MEMBERS` 権限が付与されていません。"
-        }
-        val member = guild.getMemberById(userId)
-        if (member != null && !guild.selfMember.canInteract(member)) {
-            warnings += "対象メンバーはサーバーオーナーまたはBotより上位ロールのため、Discord仕様上BotからBANできません。Botのロール順位を上げてください。"
+        if (!hidden) {
+            if (resolvedChannelId == null) {
+                warnings += "専用チャンネルが未設定です。`/watch config channel` で設定するとプログレスバーが表示されます。"
+            }
+            if (!guild.selfMember.hasPermission(Permission.BAN_MEMBERS)) {
+                warnings += "Botに `BAN_MEMBERS` 権限が付与されていません。"
+            }
+            val member = guild.getMemberById(userId)
+            if (member != null && !guild.selfMember.canInteract(member)) {
+                warnings += "対象メンバーはサーバーオーナーまたはBotより上位ロールのため、Discord仕様上BotからBANできません。Botのロール順位を上げてください。"
+            }
         }
 
         TargetRegistrationResult(
@@ -372,7 +376,12 @@ object WatchOrchestrator {
             return@withTargetLock null
         }
 
-        val newScore = (cycle.currentScore + delta).coerceIn(0.0, 100.0)
+        val isHidden = watchConfigService.isHiddenTarget(latestTarget.id)
+        val newScore = if (isHidden) {
+            (cycle.currentScore + delta).coerceAtLeast(0.0)
+        } else {
+            (cycle.currentScore + delta).coerceIn(0.0, 100.0)
+        }
         val (updatedCycle, event) = watchCycleService.updateScoreAndRecordEvent(
             cycle = cycle,
             eventType = eventType,
@@ -387,17 +396,19 @@ object WatchOrchestrator {
             actorUserId = actorUserId,
         )
 
-        if (updatedCycle.currentScore >= 100.0) {
-            startBanFlowLocked(
-                guild = guild,
-                target = latestTarget,
-                cycle = updatedCycle,
-                triggerType = BanTriggerType.SCORE_100,
-                triggerDetail = reason ?: "違反度が100%に到達しました",
-                useLastWords = true,
-            )
-        } else {
-            StatusBoardService.upsertStatusBoard(guild, latestTarget, updatedCycle, forceNewMessage = false)
+        if (!isHidden) {
+            if (updatedCycle.currentScore >= 100.0) {
+                startBanFlowLocked(
+                    guild = guild,
+                    target = latestTarget,
+                    cycle = updatedCycle,
+                    triggerType = BanTriggerType.SCORE_100,
+                    triggerDetail = reason ?: "違反度が100%に到達しました",
+                    useLastWords = true,
+                )
+            } else {
+                StatusBoardService.upsertStatusBoard(guild, latestTarget, updatedCycle, forceNewMessage = false)
+            }
         }
 
         updatedCycle to event
@@ -424,11 +435,16 @@ object WatchOrchestrator {
             return@withTargetLock null
         }
 
+        val isHidden = watchConfigService.isHiddenTarget(latestTarget.id)
         val recordedEvents = mutableListOf<WatchScoreEvent>()
         val baseNow = System.currentTimeMillis()
         for ((idx, entry) in entries.withIndex()) {
             if (entry.delta <= 0.0) continue
-            val newScore = (cycle.currentScore + entry.delta).coerceIn(0.0, 100.0)
+            val newScore = if (isHidden) {
+                (cycle.currentScore + entry.delta).coerceAtLeast(0.0)
+            } else {
+                (cycle.currentScore + entry.delta).coerceIn(0.0, 100.0)
+            }
             val (updatedCycle, event) = watchCycleService.updateScoreAndRecordEvent(
                 cycle = cycle,
                 eventType = WatchScoreEventType.AI_VIOLATION,
@@ -444,25 +460,27 @@ object WatchOrchestrator {
             )
             cycle = updatedCycle
             recordedEvents += event
-            if (cycle.currentScore >= 100.0) {
+            if (!isHidden && cycle.currentScore >= 100.0) {
                 break
             }
         }
 
         if (recordedEvents.isEmpty()) return@withTargetLock null
 
-        if (cycle.currentScore >= 100.0) {
-            val triggerReason = recordedEvents.joinToString(" / ") { it.reason ?: "違反検知" }.take(200)
-            startBanFlowLocked(
-                guild = guild,
-                target = latestTarget,
-                cycle = cycle,
-                triggerType = BanTriggerType.SCORE_100,
-                triggerDetail = triggerReason,
-                useLastWords = true,
-            )
-        } else {
-            StatusBoardService.upsertStatusBoard(guild, latestTarget, cycle, forceNewMessage = false)
+        if (!isHidden) {
+            if (cycle.currentScore >= 100.0) {
+                val triggerReason = recordedEvents.joinToString(" / ") { it.reason ?: "違反検知" }.take(200)
+                startBanFlowLocked(
+                    guild = guild,
+                    target = latestTarget,
+                    cycle = cycle,
+                    triggerType = BanTriggerType.SCORE_100,
+                    triggerDetail = triggerReason,
+                    useLastWords = true,
+                )
+            } else {
+                StatusBoardService.upsertStatusBoard(guild, latestTarget, cycle, forceNewMessage = false)
+            }
         }
 
         cycle to recordedEvents
@@ -480,6 +498,9 @@ object WatchOrchestrator {
         actorUserId: String? = null,
     ): Boolean = withTargetLock(guild.id, target.userId) {
         val latestTarget = watchConfigService.getTargetById(target.id) ?: return@withTargetLock false
+        if (watchConfigService.isHiddenTarget(latestTarget.id)) {
+            return@withTargetLock false
+        }
         val cycle = latestTarget.currentCycleId?.let { watchCycleService.getCycleById(it) }
             ?: watchCycleService.getLatestCycleByTarget(latestTarget.id)
             ?: return@withTargetLock false
@@ -569,9 +590,13 @@ object WatchOrchestrator {
             append("- 発言した **その瞬間にBANが執行** されます。\n")
             append("- 猶予期限（<t:$deadlineSec:R> / ${graceSeconds}秒）を過ぎると自動でBANされます。")
         }
-        channel.sendMessage(notice)
-            .setAllowedMentions(listOf(Message.MentionType.USER))
-            .queue()
+        WatchMentionHelper.sendText(
+            channel = channel,
+            guildId = guild.id,
+            type = jp.simplespace.db.WatchMessageType.BAN_WARNING,
+            body = notice,
+            extraAllowedUserIds = listOf(target.userId),
+        ).queue()
 
         PendingBanManager.schedulePendingBan(guild, target, pendingCycle)
     }
@@ -609,13 +634,18 @@ object WatchOrchestrator {
             if (reverted != null) {
                 StatusBoardService.upsertStatusBoard(guild, target, reverted, forceNewMessage = false)
             }
-            channel?.sendMessageComponents(
-                simpleTitleAndDescriptionContainer(
-                    "⚠️ BAN執行エラー",
-                    "<@${target.userId}> をBANしようとしましたが、Botの権限不足またはロール階層（対象がサーバーオーナー／Botより上位ロール）により執行できませんでした。Botのロール設定を確認してください。",
-                    Color.RED,
-                )
-            )?.useComponentsV2()?.queue()
+            channel?.let { ch ->
+                WatchMentionHelper.sendContainer(
+                    channel = ch,
+                    guildId = guild.id,
+                    type = jp.simplespace.db.WatchMessageType.BAN_ERROR,
+                    container = simpleTitleAndDescriptionContainer(
+                        "⚠️ BAN執行エラー",
+                        "<@${target.userId}> をBANしようとしましたが、Botの権限不足またはロール階層（対象がサーバーオーナー／Botより上位ロール）により執行できませんでした。Botのロール設定を確認してください。",
+                        Color.RED,
+                    ),
+                ).queue()
+            }
             return
         }
 
@@ -635,13 +665,18 @@ object WatchOrchestrator {
             if (reverted != null) {
                 StatusBoardService.upsertStatusBoard(guild, target, reverted, forceNewMessage = false)
             }
-            channel?.sendMessageComponents(
-                simpleTitleAndDescriptionContainer(
-                    "⚠️ BAN執行に失敗しました",
-                    "<@${target.userId}> のBAN処理中にエラーが発生しました: `${banAttempt.exceptionOrNull()?.message}`",
-                    Color.RED,
-                )
-            )?.useComponentsV2()?.queue()
+            channel?.let { ch ->
+                WatchMentionHelper.sendContainer(
+                    channel = ch,
+                    guildId = guild.id,
+                    type = jp.simplespace.db.WatchMessageType.BAN_ERROR,
+                    container = simpleTitleAndDescriptionContainer(
+                        "⚠️ BAN執行に失敗しました",
+                        "<@${target.userId}> のBAN処理中にエラーが発生しました: `${banAttempt.exceptionOrNull()?.message}`",
+                        Color.RED,
+                    ),
+                ).queue()
+            }
             return
         }
 
@@ -663,8 +698,13 @@ object WatchOrchestrator {
             }
             append("\n\n-# 復帰させる場合は管理者が `/watch unban` を実行してください。")
         }
-        channel?.sendMessageComponents(
-            simpleTitleAndDescriptionContainer("🔨 BAN執行完了", reportDesc, Color(0x8B, 0x00, 0x00))
-        )?.setAllowedMentions(emptyList())?.useComponentsV2()?.queue()
+        channel?.let { ch ->
+            WatchMentionHelper.sendContainer(
+                channel = ch,
+                guildId = guild.id,
+                type = jp.simplespace.db.WatchMessageType.BAN_EXECUTED,
+                container = simpleTitleAndDescriptionContainer("🔨 BAN執行完了", reportDesc, Color(0x8B, 0x00, 0x00)),
+            ).queue()
+        }
     }
 }

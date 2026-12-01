@@ -112,10 +112,12 @@ object BanTicketService {
                     ),
                 ).withAccentColor(Color(0xF1, 0xC4, 0x0F))
 
-                channel.sendMessageComponents(container)
-                    .setAllowedMentions(emptyList())
-                    .useComponentsV2()
-                    .queue()
+                WatchMentionHelper.sendContainer(
+                    channel = channel,
+                    guildId = guild.id,
+                    type = jp.simplespace.db.WatchMessageType.TICKET_SUGGESTION,
+                    container = container,
+                ).queue()
             }
         }
     }
@@ -178,13 +180,18 @@ object BanTicketService {
         val detail = "<@$actorUserId> が${ticketLabel} #${consumed.id} を行使（理由: ${consumed.reason}）"
 
         val channelId = watchConfigService.resolveStatusChannelId(target, config)
-        channelId?.let { guild.getTextChannelById(it) }?.sendMessageComponents(
-            simpleTitleAndDescriptionContainer(
-                "⚔️ ${ticketLabel}行使！",
-                "<@$actorUserId> が <@${target.userId}> に対して **${ticketLabel} (`#${consumed.id}`)** を行使しました！\n**発行理由**: ${consumed.reason}",
-                Color(0xE7, 0x4C, 0x3C),
-            )
-        )?.setAllowedMentions(emptyList())?.useComponentsV2()?.queue()
+        channelId?.let { guild.getTextChannelById(it) }?.let { ch ->
+            WatchMentionHelper.sendContainer(
+                channel = ch,
+                guildId = guild.id,
+                type = jp.simplespace.db.WatchMessageType.TICKET_EXECUTED,
+                container = simpleTitleAndDescriptionContainer(
+                    "⚔️ ${ticketLabel}行使！",
+                    "<@$actorUserId> が <@${target.userId}> に対して **${ticketLabel} (`#${consumed.id}`)** を行使しました！\n**発行理由**: ${consumed.reason}",
+                    Color(0xE7, 0x4C, 0x3C),
+                ),
+            ).queue()
+        }
 
         val triggered = WatchOrchestrator.triggerExternalBan(
             guild = guild,
@@ -206,15 +213,20 @@ object BanTicketService {
         val chId = watchConfigService.resolveStatusChannelId(target, config) ?: return
         val exp = ticket.expiresAt?.let { "\n- **有効期限**: <t:${it / 1000L}:F>" } ?: "\n- **有効期限**: 無期限"
         val count = watchVoteTicketService.countActiveGlobalTicketsForTarget(guild.id, target.id)
-        guild.getTextChannelById(chId)?.sendMessageComponents(
-            simpleTitleAndDescriptionContainer(
-                "🌐 全体チケットが追加されました！",
-                "<@${target.userId}> に対する **全体チケット (`#${ticket.id}`)** が発行されました（現在残り **${count}枚**）。\n" +
-                    "- **理由**: ${ticket.reason}$exp\n\n" +
-                    "-# 対象者以外のメンバーは誰でもステータスカードの「🌐 全体チケット使用」ボタンから行使できます。",
-                Color(0xE6, 0x7E, 0x22),
-            )
-        )?.setAllowedMentions(emptyList())?.useComponentsV2()?.queue()
+        guild.getTextChannelById(chId)?.let { ch ->
+            WatchMentionHelper.sendContainer(
+                channel = ch,
+                guildId = guild.id,
+                type = jp.simplespace.db.WatchMessageType.TICKET_ISSUED,
+                container = simpleTitleAndDescriptionContainer(
+                    "🌐 全体チケットが追加されました！",
+                    "<@${target.userId}> に対する **全体チケット (`#${ticket.id}`)** が発行されました（現在残り **${count}枚**）。\n" +
+                        "- **理由**: ${ticket.reason}$exp\n\n" +
+                        "-# 対象者以外のメンバーは誰でもステータスカードの「🌐 全体チケット使用」ボタンから行使できます。",
+                    Color(0xE6, 0x7E, 0x22),
+                ),
+            ).queue()
+        }
     }
 
     private fun notifyHolderTicketIssued(guild: Guild, target: WatchTarget, ticket: WatchBanTicket) {
@@ -236,9 +248,15 @@ object BanTicketService {
         if (!dmSent) {
             val config = watchConfigService.getOrCreateConfig(guild.id)
             val chId = watchConfigService.resolveStatusChannelId(target, config)
-            chId?.let { guild.getTextChannelById(it) }?.sendMessage(
-                "<@${ticket.holderUserId}> へ <@${target.userId}> に対する **処刑チケット (`#${ticket.id}`)** が配布されました！（`/ticket list` で確認・行使できます）"
-            )?.setAllowedMentions(listOf(Message.MentionType.USER))?.queue()
+            chId?.let { guild.getTextChannelById(it) }?.let { ch ->
+                WatchMentionHelper.sendText(
+                    channel = ch,
+                    guildId = guild.id,
+                    type = jp.simplespace.db.WatchMessageType.TICKET_ISSUED,
+                    body = "<@${ticket.holderUserId}> へ <@${target.userId}> に対する **処刑チケット (`#${ticket.id}`)** が配布されました！（`/ticket list` で確認・行使できます）",
+                    extraAllowedUserIds = listOf(ticket.holderUserId),
+                ).queue()
+            }
         }
     }
 }

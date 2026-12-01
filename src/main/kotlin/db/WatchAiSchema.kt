@@ -221,11 +221,15 @@ class WatchAiService(private val database: Database) {
         WatchAiRule(id, guildId, targetId, ruleType, description, weightHint, createdBy, now)
     }
 
-    fun listRulesForEvaluation(guildId: String, targetId: Long): List<WatchAiRule> = transaction(database) {
+    fun listRulesForEvaluation(guildId: String, targetId: Long?): List<WatchAiRule> = transaction(database) {
         WatchAiRules.selectAll()
             .where {
-                (WatchAiRules.guildId eq guildId) and
-                    ((WatchAiRules.targetId eq targetId) or WatchAiRules.targetId.isNull())
+                val scope = if (targetId != null) {
+                    (WatchAiRules.targetId eq targetId) or WatchAiRules.targetId.isNull()
+                } else {
+                    WatchAiRules.targetId.isNull()
+                }
+                (WatchAiRules.guildId eq guildId) and scope
             }
             .orderBy(WatchAiRules.createdAt, SortOrder.ASC)
             .map { it.toRule() }
@@ -325,13 +329,17 @@ class WatchAiService(private val database: Database) {
     /**
      * 対象者専用のフィードバックを優先し、合計 limit 件まで最新順で取得する（Few-shotプロンプト注入用）。
      */
-    fun getFewShotFeedbacks(guildId: String, targetId: Long, limit: Int = 12): List<WatchAiFeedback> =
+    fun getFewShotFeedbacks(guildId: String, targetId: Long?, limit: Int = 12): List<WatchAiFeedback> =
         transaction(database) {
-            val targetSpecific = WatchAiFeedbacks.selectAll()
-                .where { (WatchAiFeedbacks.guildId eq guildId) and (WatchAiFeedbacks.targetId eq targetId) }
-                .orderBy(WatchAiFeedbacks.createdAt, SortOrder.DESC)
-                .limit(limit)
-                .map { it.toFeedback() }
+            val targetSpecific = if (targetId != null) {
+                WatchAiFeedbacks.selectAll()
+                    .where { (WatchAiFeedbacks.guildId eq guildId) and (WatchAiFeedbacks.targetId eq targetId) }
+                    .orderBy(WatchAiFeedbacks.createdAt, SortOrder.DESC)
+                    .limit(limit)
+                    .map { it.toFeedback() }
+            } else {
+                emptyList()
+            }
 
             if (targetSpecific.size >= limit) return@transaction targetSpecific
 
@@ -349,6 +357,15 @@ class WatchAiService(private val database: Database) {
         WatchAppeals.selectAll()
             .where { WatchAppeals.scoreEventId eq scoreEventId }
             .any { AppealDecision.fromString(it[WatchAppeals.decision]).isFinalizedReview }
+    }
+
+    fun hasAlreadyRefundedAppealForEvent(scoreEventId: Long): Boolean = transaction(database) {
+        WatchAppeals.selectAll()
+            .where { WatchAppeals.scoreEventId eq scoreEventId }
+            .any {
+                val dec = AppealDecision.fromString(it[WatchAppeals.decision])
+                dec == AppealDecision.REVOKED || dec == AppealDecision.REDUCED
+            }
     }
 
     fun getLastAppealTimestamp(guildId: String, targetId: Long): Long? = transaction(database) {

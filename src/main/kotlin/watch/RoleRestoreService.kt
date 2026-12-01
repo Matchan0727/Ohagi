@@ -256,9 +256,14 @@ object RoleRestoreService {
                     append("\n（復元対象の保存ロールはありませんでした）")
                 }
             }
-            channel?.sendMessageComponents(
-                simpleTitleAndDescriptionContainer("🔄 再参加＆ロール復元完了", welcomeDesc, Color(0x2E, 0xCC, 0x71))
-            )?.useComponentsV2()?.queue()
+            channel?.let { ch ->
+                WatchMentionHelper.sendContainer(
+                    channel = ch,
+                    guildId = guild.id,
+                    type = jp.simplespace.db.WatchMessageType.REJOIN_RESTORE,
+                    container = simpleTitleAndDescriptionContainer("🔄 再参加＆ロール復元完了", welcomeDesc, Color(0x2E, 0xCC, 0x71)),
+                ).queue()
+            }
 
             if (target.active) {
                 val newCycle = watchCycleService.createNewCycle(target, statusChannelId)

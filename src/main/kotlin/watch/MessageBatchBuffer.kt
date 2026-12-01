@@ -5,6 +5,8 @@ import jp.simplespace.ai.ContextMessage
 import jp.simplespace.ai.ModerationAttachment
 import jp.simplespace.ai.ModerationEvaluationRequest
 import jp.simplespace.db.AiTaskType
+import jp.simplespace.db.MessageEvalLabel
+import jp.simplespace.db.NewMessageEvaluation
 import jp.simplespace.db.WatchCycleStatus
 import jp.simplespace.db.WatchScoreEventType
 import jp.simplespace.discord.OhagiBot
@@ -500,6 +502,42 @@ class MessageBatchBuffer(
 
         val (result, rawJson) = aiClient.evaluate(evalReq) ?: return
         val detectedViolations = result.resolvedViolations()
+
+        // 事後再評価の結果をバッチ評価ログへ記録（処罰あり・なし両方）
+        val totalReevalDelta = detectedViolations.sumOf { it.computeFinalDelta(config.aiSensitivity, config.aiMaxDeltaPerEval) }
+        val reevalLabel = if (totalReevalDelta > 0.0) MessageEvalLabel.VIOLATION else MessageEvalLabel.OK
+        val reevalCategory = detectedViolations.firstOrNull()?.category ?: "NONE"
+        val reevalComment = if (detectedViolations.isEmpty()) {
+            "[返信再審査] 問題なし"
+        } else {
+            "[返信再審査] " + detectedViolations.joinToString(" / ") { v ->
+                val d = v.computeFinalDelta(config.aiSensitivity, config.aiMaxDeltaPerEval)
+                String.format(java.util.Locale.US, "%s (+%.1f%%)", v.reasonJa.ifBlank { v.category }, d)
+            }
+        }
+        runCatching {
+            watchCycleService.recordMessageEvaluations(
+                listOf(
+                    NewMessageEvaluation(
+                        cycleId = currentCycle.id,
+                        targetId = target.id,
+                        guildId = guild.id,
+                        userId = target.userId,
+                        channelId = channelId,
+                        messageId = refMessage.id,
+                        messageExcerpt = refSummary.take(500),
+                        label = reevalLabel,
+                        baseDelta = totalReevalDelta,
+                        category = reevalCategory,
+                        commentJa = reevalComment.take(200),
+                        createdAt = System.currentTimeMillis(),
+                    )
+                )
+            )
+        }.onFailure {
+            OhagiBot.logger.warn("返信再審査の評価記録に失敗しました: target={}", target.id, it)
+        }
+
         if (detectedViolations.isEmpty()) return
 
         val entries = detectedViolations.mapNotNull { v ->
@@ -522,7 +560,7 @@ class MessageBatchBuffer(
         val representative = recordedEvents.maxByOrNull { it.delta } ?: recordedEvents.last()
 
         val victimId = result.victimUserId?.trim()?.takeIf { it.isNotEmpty() && it != target.userId }
-        if (result.suggestBanTicket && victimId != null) {
+        if (!watchConfigService.isHiddenTarget(target.id) && result.suggestBanTicket && victimId != null) {
             val victimExists = victimId == replyMessage.author.id ||
                 beforeContext.any { it.authorId == victimId } ||
                 guild.getMemberById(victimId) != null
@@ -691,6 +729,49 @@ class MessageBatchBuffer(
 
         val (result, rawJson) = aiClient.evaluate(evalReq) ?: return
         val detectedViolations = result.resolvedViolations()
+
+        // バッチ（複数メッセージセット）の評価結果を全構成メッセージIDへ紐づけてDB記録（追加AIコストなし）
+        val evalNow = System.currentTimeMillis()
+        val activeCycleId = target.currentCycleId ?: watchCycleService.getLatestCycleByTarget(target.id)?.id ?: 0L
+        val totalBatchDelta = detectedViolations.sumOf { it.computeFinalDelta(config.aiSensitivity, config.aiMaxDeltaPerEval) }
+        val batchLabel = if (totalBatchDelta > 0.0) MessageEvalLabel.VIOLATION else MessageEvalLabel.OK
+        val batchCategory = detectedViolations.firstOrNull()?.category ?: "NONE"
+        val batchExcerpt = if (batch.messages.size == 1) {
+            batch.messages.first().content.take(500)
+        } else {
+            batch.messages.mapIndexed { idx, bm -> "${idx + 1}. ${bm.content}" }.joinToString("\n").take(500)
+        }
+        val batchComment = if (detectedViolations.isEmpty()) {
+            if (batch.messages.size == 1) "問題なし（1件審査）" else "問題なし（${batch.messages.size}件まとめて審査）"
+        } else {
+            val prefix = if (batch.messages.size > 1) "${batch.messages.size}件セットで違反${detectedViolations.size}件: " else "違反${detectedViolations.size}件: "
+            prefix + detectedViolations.joinToString(" / ") { v ->
+                val d = v.computeFinalDelta(config.aiSensitivity, config.aiMaxDeltaPerEval)
+                String.format(java.util.Locale.US, "%s (+%.1f%%)", v.reasonJa.ifBlank { v.category }, d)
+            }
+        }
+        val msgEvalRecords = batch.messages.map { bm ->
+            NewMessageEvaluation(
+                cycleId = activeCycleId,
+                targetId = target.id,
+                guildId = guild.id,
+                userId = target.userId,
+                channelId = batch.channelId,
+                messageId = bm.messageId,
+                messageExcerpt = batchExcerpt,
+                label = batchLabel,
+                baseDelta = totalBatchDelta,
+                category = batchCategory,
+                commentJa = batchComment.take(200),
+                createdAt = evalNow,
+            )
+        }
+        runCatching {
+            watchCycleService.recordMessageEvaluations(msgEvalRecords)
+        }.onFailure {
+            OhagiBot.logger.warn("バッチ評価結果のDB記録に失敗しました: target={}", target.id, it)
+        }
+
         if (detectedViolations.isEmpty()) return
 
         val entries = detectedViolations.mapNotNull { v ->
@@ -725,9 +806,9 @@ class MessageBatchBuffer(
         val representativeEvent = recordedEvents.maxByOrNull { it.delta } ?: recordedEvents.last()
         val combinedExcerpt = batch.messages.joinToString("\n") { it.content }.take(500)
 
-        // 処刑チケット提案の検証と連携
+        // 処刑チケット提案の検証と連携（隠れ監視対象では提案しない）
         val victimId = result.victimUserId?.trim()?.takeIf { it.isNotEmpty() && it != target.userId }
-        if (result.suggestBanTicket && victimId != null) {
+        if (!watchConfigService.isHiddenTarget(target.id) && result.suggestBanTicket && victimId != null) {
             val victimExistsInContext = contextMessages.any { it.authorId == victimId } ||
                 guild.getMemberById(victimId) != null
             if (victimExistsInContext) {
@@ -737,6 +818,113 @@ class MessageBatchBuffer(
                 onTicketSuggested(guild, target, victimId, ticketReason, representativeEvent.id, combinedExcerpt)
             }
         }
+    }
+
+    /**
+     * メッセージコンテキストメニュー用の読み取り専用AI評価。
+     * - すでにバッチ評価（または過去の単体評価）がDBに記録されていればそれを即座に返す（追加AIコストなし）。
+     * - 未記録メッセージ（過去発言や監視対象外ユーザーの発言）の場合は、処罰・スコアには一切影響させずに単体評価してDBキャッシュし返す。
+     */
+    suspend fun evaluateSingleMessageReadOnly(message: Message): jp.simplespace.db.WatchMessageEvaluation? {
+        if (!message.isFromGuild || message.author.isBot) return null
+        val guild = message.guild
+
+        watchCycleService.getLatestMessageEvaluation(guild.id, message.id)?.let { return it }
+
+        val aiClient = aiClientProvider()
+        if (aiClient == null || !aiClient.isConfigured) return null
+
+        val config = watchConfigService.getOrCreateConfig(guild.id)
+        val target = watchConfigService.getTarget(guild.id, message.author.id, activeOnly = false)
+        val channel = message.channel as? GuildMessageChannel
+
+        val beforeContext = if (channel != null) {
+            runCatching {
+                channel.getHistoryBefore(message.id, 8)
+                    .complete()
+                    .retrievedHistory
+                    .asReversed()
+                    .filter { !it.author.isBot && (it.contentDisplay.isNotBlank() || it.attachments.isNotEmpty()) }
+                    .map { toContextMessage(it, message.author.id, ContextMessage.POSITION_BEFORE) }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val rawText = message.contentDisplay.trim()
+        val summary = buildMessageSummary(rawText, message.attachments, message.stickers.map { it.name })
+            .ifBlank { "(空メッセージ)" }
+        val ref = message.referencedMessage
+        val formattedMsg = buildString {
+            if (ref != null) {
+                val refAuthor = ref.member?.effectiveName ?: ref.author.effectiveName
+                val refExcerpt = ref.contentDisplay.trim().replace("\n", " ").take(60)
+                append("[返信先: $refAuthor")
+                if (refExcerpt.isNotEmpty()) append("「$refExcerpt」")
+                append("] ")
+            }
+            append(summary)
+            val rx = message.reactions.take(5).joinToString(", ") { "${it.emoji.name}x${it.count}" }
+            if (rx.isNotBlank()) append(" [リアクション: $rx]")
+        }
+
+        val urlCandidates = (extractEmbedImageUrls(message) + UrlImageFetcher.extractDirectImageUrls(rawText)).distinct()
+        val moderationAttachments = downloadBatchAttachments(message.attachments, urlCandidates)
+
+        val rules = watchAiService.listRulesForEvaluation(guild.id, target?.id)
+        val feedbacks = watchAiService.getFewShotFeedbacks(guild.id, target?.id, limit = 12)
+        val taskCfg = watchAiService.getTaskConfig(guild.id, AiTaskType.MODERATION)
+        val authorDisplayName = message.member?.effectiveName ?: message.author.effectiveName
+
+        val evalReq = ModerationEvaluationRequest(
+            guildName = guild.name,
+            channelName = message.channel.name,
+            targetUserId = message.author.id,
+            targetDisplayName = authorDisplayName,
+            personaNote = target?.personaNote,
+            rules = rules,
+            feedbacks = feedbacks,
+            contextMessages = beforeContext,
+            targetMessages = listOf(formattedMsg),
+            attachments = moderationAttachments,
+            triggerNote = "メンバーからのオンデマンド評価リクエストです（実際の処罰には影響しません）。サーバールールと会話文脈に基づき通常どおり判定してください。",
+            overrideModel = taskCfg?.modelName,
+            overrideThinkingLevel = taskCfg?.thinkingLevel,
+        )
+
+        val (result, _) = aiClient.evaluate(evalReq) ?: return null
+        val detectedViolations = result.resolvedViolations()
+        val totalDelta = detectedViolations.sumOf { it.computeFinalDelta(config.aiSensitivity, config.aiMaxDeltaPerEval) }
+        val label = if (totalDelta > 0.0) MessageEvalLabel.VIOLATION else MessageEvalLabel.OK
+        val category = detectedViolations.firstOrNull()?.category ?: "NONE"
+        val comment = if (detectedViolations.isEmpty()) {
+            "問題なし（単体評価）"
+        } else {
+            detectedViolations.joinToString(" / ") { v ->
+                val d = v.computeFinalDelta(config.aiSensitivity, config.aiMaxDeltaPerEval)
+                String.format(java.util.Locale.US, "%s (+%.1f%%)", v.reasonJa.ifBlank { v.category }, d)
+            }
+        }
+
+        val saved = watchCycleService.recordMessageEvaluations(
+            listOf(
+                NewMessageEvaluation(
+                    cycleId = 0L, // 0L = オンデマンド単体評価（処罰・サイクルへ影響しない）
+                    targetId = target?.id ?: 0L,
+                    guildId = guild.id,
+                    userId = message.author.id,
+                    channelId = message.channel.id,
+                    messageId = message.id,
+                    messageExcerpt = summary.take(500),
+                    label = label,
+                    baseDelta = totalDelta,
+                    category = category,
+                    commentJa = comment.take(200),
+                    createdAt = System.currentTimeMillis(),
+                )
+            )
+        )
+        return saved.firstOrNull()
     }
 
     private suspend fun downloadBatchAttachments(

@@ -42,6 +42,9 @@ object StatusBoardService {
         forceNewMessage: Boolean = false,
         overrideChannelId: String? = null,
     ): String? {
+        if (watchConfigService.isHiddenTarget(target.id)) {
+            return null
+        }
         val config = watchConfigService.getOrCreateConfig(guild.id)
         val channelId = overrideChannelId ?: cycle.statusChannelId ?: watchConfigService.resolveStatusChannelId(target, config)
         if (channelId == null) {
@@ -84,10 +87,12 @@ object StatusBoardService {
             target, cycle, displayName, banCount, globalTicketCount, latestEvent, config.decayEnabled, config.decayGraceHours, newUpload
         )
         return runCatching {
-            val sent = channel.sendMessageComponents(newContainer)
-                .setAllowedMentions(emptyList())
-                .useComponentsV2()
-                .complete()
+            val sent = WatchMentionHelper.sendContainer(
+                channel = channel,
+                guildId = guild.id,
+                type = jp.simplespace.db.WatchMessageType.STATUS_BOARD,
+                container = newContainer,
+            ).complete()
             watchCycleService.updateStatusMessage(cycle.id, channel.id, sent.id)
             sent.id
         }.onFailure {
@@ -104,6 +109,9 @@ object StatusBoardService {
         target: WatchTarget,
         cycle: WatchCycle,
     ): String? {
+        if (watchConfigService.isHiddenTarget(target.id)) {
+            return null
+        }
         if (cycle.status != WatchCycleStatus.ACTIVE && cycle.status != WatchCycleStatus.PENDING_BAN) {
             return null
         }
@@ -292,6 +300,85 @@ object StatusBoardService {
             return String.format(Locale.US, "直近: %s%.1f%% (%s)", sign, latestEvent.delta, reason)
         }
         return if (decayEnabled) "無違反が${decayGraceHours}時間継続すると時間減衰が開始します" else "監視中"
+    }
+
+    /**
+     * コマンド経由（Ephemeral）でステータスカードを表示するための Container と FileUpload を生成する。
+     * 隠れ監視対象ユーザーの確認にも使用する。
+     */
+    fun buildEphemeralStatusCard(
+        guild: Guild,
+        target: WatchTarget,
+        cycle: WatchCycle,
+    ): Pair<Container, FileUpload> {
+        val config = watchConfigService.getOrCreateConfig(guild.id)
+        val isHidden = watchConfigService.isHiddenTarget(target.id)
+        val displayName = guild.getMemberById(target.userId)?.effectiveName
+            ?: guild.jda.getUserById(target.userId)?.effectiveName
+            ?: "User(${target.userId})"
+        val banCount = watchCycleService.countBansByTarget(target.id)
+        val latestEvent = watchCycleService.getLatestEventForCycle(cycle.id)
+        val footer = buildFooterText(cycle, latestEvent, config.decayEnabled, config.decayGraceHours)
+
+        val pngBytes = ProgressBarRenderer.render(
+            displayName = displayName,
+            cycleNumber = cycle.cycleNumber,
+            score = cycle.currentScore,
+            status = cycle.status,
+            footerText = footer,
+            hiddenMode = isHidden,
+        )
+        val fileUpload = FileUpload.fromData(pngBytes, PROGRESS_FILE_NAME)
+        val accent = ColorGradient.colorForScore(cycle.currentScore.coerceIn(0.0, 100.0))
+
+        val headerText = if (isHidden) {
+            buildString {
+                append("## 🕵️ 隠れ監視ステータス: <@${target.userId}>（第${cycle.cycleNumber}サイクル）\n")
+                append(
+                    "モード: **隠れ監視（BANなし・100%超過可）** | 現在違反度: **${String.format(Locale.US, "%.1f", cycle.currentScore)}%**"
+                )
+            }
+        } else {
+            buildString {
+                append("## 🛡️ 監視ステータス: <@${target.userId}>（第${cycle.cycleNumber}サイクル）\n")
+                append(
+                    "状態: **${ColorGradient.statusLabel(cycle.currentScore.coerceIn(0.0, 100.0))}** | " +
+                        "現在違反度: **${String.format(Locale.US, "%.1f", cycle.currentScore)}%** | 通算BAN: **${banCount}回**"
+                )
+            }
+        }
+
+        val detailText = buildString {
+            if (latestEvent != null) {
+                val sign = if (latestEvent.delta >= 0) "+" else ""
+                val deltaStr = String.format(Locale.US, "%s%.1f%%", sign, latestEvent.delta)
+                append("直近の変動: `$deltaStr` — ${latestEvent.reason ?: latestEvent.eventType.displayName} (<t:${latestEvent.createdAt / 1000L}:R>)")
+            } else {
+                append("まだ違反履歴はありません。")
+            }
+            if (config.decayEnabled && cycle.currentScore > 0.0) {
+                val baseTs = cycle.lastViolationAt ?: cycle.startedAt
+                val decayStartSec = (baseTs + config.decayGraceHours * 3600_000L) / 1000L
+                append("\n-# 減衰開始目安: <t:$decayStartSec:R>（無違反が${config.decayGraceHours}時間続くと減少）")
+            }
+            if (isHidden) {
+                append("\n-# 🕵️ 隠れ監視対象のため、専用チャンネルへの表示や自動BANは行われません。")
+            }
+        }
+
+        val container = Container.of(
+            TextDisplay.of(headerText),
+            MediaGallery.of(MediaGalleryItem.fromFile(fileUpload)),
+            TextDisplay.of(detailText),
+            Separator.createInvisible(Separator.Spacing.SMALL),
+            ActionRow.of(
+                Button.primary("watch_graph:${target.id}:${GraphRange.WEEK_1.key}", "📊 グラフを見る"),
+                Button.secondary("watch_logs:${target.id}:0", "📋 違反ログ"),
+                Button.secondary("watch_feedback:${target.id}", "🧠 AIフィードバック"),
+            ),
+        ).withAccentColor(accent)
+
+        return container to fileUpload
     }
 
     /**

@@ -83,10 +83,18 @@ object HistoryGraphRenderer {
             g.color = PLOT_BG
             g.fillRect(padLeft, padTop, plotW, plotH)
 
-            // Y軸グリッド (0, 25, 50, 75, 100%)
+            // Y軸上限（通常は100%、隠れ監視で100%超えがある場合は50%刻みで自動拡張）
+            val observedMax = (events.map { it.scoreAfter } + initialScoreBeforeRange).maxOrNull() ?: 100.0
+            val yMax = if (observedMax <= 100.0) 100.0 else (kotlin.math.ceil(observedMax / 50.0) * 50.0)
+            val yStep = yMax / 4.0
+            val yTicks = (0..4).map { (it * yStep).roundToInt() }.let { base ->
+                if (yMax > 100.0 && 100 !in base) (base + 100).sorted() else base
+            }
+
+            // Y軸グリッド
             g.font = FontLoader.regular(12f)
-            for (yVal in listOf(0, 25, 50, 75, 100)) {
-                val py = padTop + plotH - (plotH * (yVal / 100.0)).roundToInt()
+            for (yVal in yTicks) {
+                val py = padTop + plotH - (plotH * (yVal / yMax)).roundToInt()
                 if (yVal == 100) {
                     g.color = BAN_LINE_COLOR
                     g.stroke = BasicStroke(
@@ -137,16 +145,16 @@ object HistoryGraphRenderer {
 
             // 時系列データ点構築
             val points = mutableListOf<Pair<Long, Double>>()
-            points += startMillis to initialScoreBeforeRange.coerceIn(0.0, 100.0)
+            points += startMillis to initialScoreBeforeRange.coerceIn(0.0, yMax)
             events.forEach { ev ->
                 val t = ev.createdAt.coerceIn(startMillis, endMillis)
-                points += t to ev.scoreAfter.coerceIn(0.0, 100.0)
+                points += t to ev.scoreAfter.coerceIn(0.0, yMax)
             }
             val lastScore = points.last().second
             points += endMillis to lastScore
 
             fun toX(ts: Long): Double = padLeft + plotW * ((ts - startMillis) / spanMillis)
-            fun toY(score: Double): Double = padTop + plotH - plotH * (score.coerceIn(0.0, 100.0) / 100.0)
+            fun toY(score: Double): Double = padTop + plotH - plotH * (score.coerceIn(0.0, yMax) / yMax)
 
             // エリア塗りつぶし
             val area = Path2D.Double()

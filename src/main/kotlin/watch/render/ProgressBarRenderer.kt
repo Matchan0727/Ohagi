@@ -29,8 +29,10 @@ object ProgressBarRenderer {
         score: Double,
         status: WatchCycleStatus,
         footerText: String,
+        hiddenMode: Boolean = false,
     ): ByteArray {
-        val clamped = score.coerceIn(0.0, 100.0)
+        val displayScore = score.coerceAtLeast(0.0)
+        val clamped = displayScore.coerceIn(0.0, 100.0)
         val img = BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_ARGB)
         val g = img.createGraphics()
         try {
@@ -52,8 +54,8 @@ object ProgressBarRenderer {
                 else -> ColorGradient.colorForScore(clamped)
             }
 
-            // 右上: パーセンテージ（先に幅を測って名前と重ならないようにする）
-            val pctStr = String.format(Locale.US, "%.1f%%", clamped)
+            // 右上: パーセンテージ（隠れ監視時は100%超過値もそのまま表示）
+            val pctStr = String.format(Locale.US, "%.1f%%", displayScore)
             g.font = FontLoader.bold(38f)
             g.color = accent
             val fmPct = g.fontMetrics
@@ -69,11 +71,15 @@ object ProgressBarRenderer {
 
             g.font = FontLoader.regular(15f)
             g.color = TEXT_SECONDARY
-            val statusBadge = when (status) {
-                WatchCycleStatus.ACTIVE -> "Cycle #$cycleNumber | 監視中"
-                WatchCycleStatus.PENDING_BAN -> "Cycle #$cycleNumber | 遺言待機中 (BAN寸前)"
-                WatchCycleStatus.BANNED -> "Cycle #$cycleNumber | BAN執行済み"
-                WatchCycleStatus.ARCHIVED -> "Cycle #$cycleNumber | アーカイブ"
+            val statusBadge = if (hiddenMode) {
+                "Cycle #$cycleNumber | 隠れ監視中（BANなし・100%超過可）"
+            } else {
+                when (status) {
+                    WatchCycleStatus.ACTIVE -> "Cycle #$cycleNumber | 監視中"
+                    WatchCycleStatus.PENDING_BAN -> "Cycle #$cycleNumber | 遺言待機中 (BAN寸前)"
+                    WatchCycleStatus.BANNED -> "Cycle #$cycleNumber | BAN執行済み"
+                    WatchCycleStatus.ARCHIVED -> "Cycle #$cycleNumber | アーカイブ"
+                }
             }
             g.drawString(statusBadge, 28, 70)
 

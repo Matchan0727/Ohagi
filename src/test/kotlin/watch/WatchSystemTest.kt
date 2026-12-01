@@ -755,8 +755,32 @@ class WatchSystemTest {
         // 異議申し立て vs 通常チャットの意図判定とBotチャットメッセージ追跡
         assertTrue(WatchAppealService.looksLikeAppealIntent("#42 はゲームの台詞だから誤爆"))
         assertTrue(WatchAppealService.looksLikeAppealIntent("さっき違反度が増えた理由を教えて"))
+        assertTrue(WatchAppealService.looksLikeAppealIntent("これtypo"))
+        assertTrue(WatchAppealService.looksLikeAppealIntent("誤字なんだけど"))
+        assertTrue(WatchAppealService.looksLikeThirdPartyObjection("いや、それは違うよ"))
+        assertTrue(WatchAppealService.looksLikeThirdPartyObjection("さすがにやりすぎでしょ"))
         assertFalse(WatchAppealService.looksLikeAppealIntent("今日の夕飯おすすめある？"))
         assertFalse(WatchAppealService.looksLikeAppealIntent("Kotlinのコルーチンについて教えて"))
+
+        // 第三者指摘では ESCALATED になっても監視対象ユーザーへ加重ペナルティを科さないこと
+        val escalatedResult = AppealReviewResult(
+            intent = "APPEAL",
+            decision = "ESCALATED",
+            scoreAdjustment = 5.0,
+            replyJa = "test",
+            auditReasonJa = "test",
+        )
+        val (tpDec, tpDelta) = escalatedResult.computeSafeAdjustment(
+            targetEvent = sampleEvent,
+            alreadyReviewed = false,
+            maxDeltaPerEval = 25.0,
+            isThirdParty = true,
+        )
+        assertEquals(AppealDecision.UPHELD, tpDec)
+        assertEquals(0.0, tpDelta)
+
+        WatchAppealService.rememberAppealBotReply("appeal_reply_1", 9L, 42L)
+        assertEquals(9L to 42L, WatchAppealService.getAppealBotReplyMeta("appeal_reply_1"))
 
         jp.simplespace.ai.AiChatService.rememberBotChatMessage("bot_chat_msg_1")
         assertTrue(jp.simplespace.ai.AiChatService.isBotChatMessage("bot_chat_msg_1"))
@@ -789,5 +813,41 @@ class WatchSystemTest {
         )
         assertEquals("watch_ext_report_modal:9:$extKey", extModal.id)
         assertEquals(3, extModal.components.size)
+
+        // メッセージ評価ラベルの変換検証
+        assertEquals(jp.simplespace.db.MessageEvalLabel.OK, jp.simplespace.db.MessageEvalLabel.fromString("OK"))
+        assertEquals(jp.simplespace.db.MessageEvalLabel.VIOLATION, jp.simplespace.db.MessageEvalLabel.fromString("VIOLATION"))
+
+        // 隠れ監視モード（100%超過スコア）のプログレスバー・グラフ描画が例外なく生成できること
+        val hiddenBarPng = ProgressBarRenderer.render(
+            displayName = "隠れ対象テスト",
+            cycleNumber = 1,
+            score = 162.5,
+            status = WatchCycleStatus.ACTIVE,
+            footerText = "直近: +12.5% (テスト)",
+            hiddenMode = true,
+        )
+        assertTrue(hiddenBarPng.size > 1000)
+
+        val hiddenGraphPng = HistoryGraphRenderer.render(
+            displayName = "隠れ対象テスト",
+            range = GraphRange.WEEK_1,
+            events = listOf(sampleEvent.copy(scoreAfter = 162.5, createdAt = System.currentTimeMillis() - 60_000L)),
+            initialScoreBeforeRange = 120.0,
+        )
+        assertTrue(hiddenGraphPng.size > 1000)
+
+        // 公開メッセージ別メンションポリシーの解析検証
+        val policy = WatchMentionHelper.parsePolicy("@here <@&123456789012345678> <@987654321098765432>")
+        assertTrue(policy.hasMentions)
+        assertFalse(policy.allowEveryone)
+        assertTrue(policy.allowHere)
+        assertEquals(listOf("123456789012345678"), policy.roleIds)
+        assertEquals(listOf("987654321098765432"), policy.userIds)
+
+        val everyonePolicy = WatchMentionHelper.parsePolicy("@everyone")
+        assertTrue(everyonePolicy.allowEveryone)
+        assertFalse(everyonePolicy.allowHere)
+        assertEquals(jp.simplespace.db.WatchMessageType.BAN_EXECUTED, jp.simplespace.db.WatchMessageType.fromKey("ban_executed"))
     }
 }

@@ -18,6 +18,49 @@ import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 
+enum class MessageEvalLabel(val displayName: String, val emoji: String) {
+    OK("問題なし", "✅"),
+    BORDERLINE("注意・グレー", "⚠️"),
+    VIOLATION("違反", "🚫");
+
+    companion object {
+        fun fromString(v: String?): MessageEvalLabel =
+            entries.firstOrNull { it.name.equals(v?.trim(), ignoreCase = true) } ?: OK
+    }
+}
+
+@Serializable
+data class WatchMessageEvaluation(
+    val id: Long,
+    val cycleId: Long,
+    val targetId: Long,
+    val guildId: String,
+    val userId: String,
+    val channelId: String,
+    val messageId: String,
+    val messageExcerpt: String,
+    val label: MessageEvalLabel,
+    val baseDelta: Double,
+    val category: String,
+    val commentJa: String,
+    val createdAt: Long,
+)
+
+data class NewMessageEvaluation(
+    val cycleId: Long,
+    val targetId: Long,
+    val guildId: String,
+    val userId: String,
+    val channelId: String,
+    val messageId: String,
+    val messageExcerpt: String,
+    val label: MessageEvalLabel,
+    val baseDelta: Double,
+    val category: String,
+    val commentJa: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 enum class WatchCycleStatus {
     ACTIVE,
     PENDING_BAN,
@@ -189,9 +232,27 @@ class WatchCycleService(private val database: Database) {
         override val primaryKey = PrimaryKey(id)
     }
 
+    object WatchMessageEvaluations : Table("watch_message_evaluations") {
+        val id = long("id").autoIncrement()
+        val cycleId = long("cycle_id").index("idx_watch_msg_evals_cycle")
+        val targetId = long("target_id").index("idx_watch_msg_evals_target")
+        val guildId = varchar("guild_id", 64).index("idx_watch_msg_evals_guild")
+        val userId = varchar("user_id", 64)
+        val channelId = varchar("channel_id", 64)
+        val messageId = varchar("message_id", 64).index("idx_watch_msg_evals_msg")
+        val messageExcerpt = varchar("message_excerpt", 500)
+        val label = varchar("label", 16)
+        val baseDelta = double("base_delta")
+        val category = varchar("category", 32)
+        val commentJa = varchar("comment_ja", 200)
+        val createdAt = long("created_at").index("idx_watch_msg_evals_created")
+
+        override val primaryKey = PrimaryKey(id)
+    }
+
     init {
         transaction(database) {
-            SchemaUtils.create(WatchCycles, WatchScoreEvents, WatchRoleSnapshots)
+            SchemaUtils.create(WatchCycles, WatchScoreEvents, WatchRoleSnapshots, WatchMessageEvaluations)
         }
     }
 
@@ -507,6 +568,19 @@ class WatchCycleService(private val database: Database) {
             .map { it.toEvent() }
     }
 
+    fun getRecentAiViolationsByGuild(guildId: String, sinceMillis: Long, limit: Int = 8): List<WatchScoreEvent> =
+        transaction(database) {
+            WatchScoreEvents.selectAll()
+                .where {
+                    (WatchScoreEvents.guildId eq guildId) and
+                        (WatchScoreEvents.eventType eq WatchScoreEventType.AI_VIOLATION.name) and
+                        (WatchScoreEvents.createdAt greaterEq sinceMillis)
+                }
+                .orderBy(WatchScoreEvents.createdAt, SortOrder.DESC)
+                .limit(limit)
+                .map { it.toEvent() }
+        }
+
     fun hasViolationForSourceMessage(targetId: Long, sourceMessageId: String): Boolean = transaction(database) {
         !WatchScoreEvents.selectAll()
             .where {
@@ -515,6 +589,19 @@ class WatchCycleService(private val database: Database) {
                     (WatchScoreEvents.sourceMessageId eq sourceMessageId)
             }
             .empty()
+    }
+
+    fun findViolationBySourceMessageId(cycleId: Long, sourceMessageId: String): WatchScoreEvent? = transaction(database) {
+        WatchScoreEvents.selectAll()
+            .where {
+                (WatchScoreEvents.cycleId eq cycleId) and
+                    (WatchScoreEvents.eventType eq WatchScoreEventType.AI_VIOLATION.name) and
+                    (WatchScoreEvents.sourceMessageId eq sourceMessageId)
+            }
+            .orderBy(WatchScoreEvents.createdAt, SortOrder.DESC)
+            .limit(1)
+            .singleOrNull()
+            ?.toEvent()
     }
 
     fun getEventsForTargetSince(targetId: Long, sinceMillis: Long?): List<WatchScoreEvent> = transaction(database) {
@@ -551,6 +638,109 @@ class WatchCycleService(private val database: Database) {
                 .map { it.toEvent() }
             items to total
         }
+
+    fun recordMessageEvaluations(entries: List<NewMessageEvaluation>): List<WatchMessageEvaluation> {
+        if (entries.isEmpty()) return emptyList()
+        return transaction(database) {
+            entries.map { entry ->
+                val excerpt = entry.messageExcerpt.take(500)
+                val cat = entry.category.ifBlank { "NONE" }.take(32)
+                val comment = entry.commentJa.take(200)
+                val id = WatchMessageEvaluations.insert {
+                    it[WatchMessageEvaluations.cycleId] = entry.cycleId
+                    it[WatchMessageEvaluations.targetId] = entry.targetId
+                    it[WatchMessageEvaluations.guildId] = entry.guildId
+                    it[WatchMessageEvaluations.userId] = entry.userId
+                    it[WatchMessageEvaluations.channelId] = entry.channelId
+                    it[WatchMessageEvaluations.messageId] = entry.messageId
+                    it[WatchMessageEvaluations.messageExcerpt] = excerpt
+                    it[WatchMessageEvaluations.label] = entry.label.name
+                    it[WatchMessageEvaluations.baseDelta] = entry.baseDelta
+                    it[WatchMessageEvaluations.category] = cat
+                    it[WatchMessageEvaluations.commentJa] = comment
+                    it[WatchMessageEvaluations.createdAt] = entry.createdAt
+                }[WatchMessageEvaluations.id]
+
+                WatchMessageEvaluation(
+                    id = id,
+                    cycleId = entry.cycleId,
+                    targetId = entry.targetId,
+                    guildId = entry.guildId,
+                    userId = entry.userId,
+                    channelId = entry.channelId,
+                    messageId = entry.messageId,
+                    messageExcerpt = excerpt,
+                    label = entry.label,
+                    baseDelta = entry.baseDelta,
+                    category = cat,
+                    commentJa = comment,
+                    createdAt = entry.createdAt,
+                )
+            }
+        }
+    }
+
+    fun getLatestMessageEvaluation(guildId: String, messageId: String): WatchMessageEvaluation? = transaction(database) {
+        WatchMessageEvaluations.selectAll()
+            .where {
+                (WatchMessageEvaluations.guildId eq guildId) and
+                    (WatchMessageEvaluations.messageId eq messageId)
+            }
+            .orderBy(WatchMessageEvaluations.createdAt, SortOrder.DESC)
+            .limit(1)
+            .singleOrNull()
+            ?.let {
+                WatchMessageEvaluation(
+                    id = it[WatchMessageEvaluations.id],
+                    cycleId = it[WatchMessageEvaluations.cycleId],
+                    targetId = it[WatchMessageEvaluations.targetId],
+                    guildId = it[WatchMessageEvaluations.guildId],
+                    userId = it[WatchMessageEvaluations.userId],
+                    channelId = it[WatchMessageEvaluations.channelId],
+                    messageId = it[WatchMessageEvaluations.messageId],
+                    messageExcerpt = it[WatchMessageEvaluations.messageExcerpt],
+                    label = MessageEvalLabel.fromString(it[WatchMessageEvaluations.label]),
+                    baseDelta = it[WatchMessageEvaluations.baseDelta],
+                    category = it[WatchMessageEvaluations.category],
+                    commentJa = it[WatchMessageEvaluations.commentJa],
+                    createdAt = it[WatchMessageEvaluations.createdAt],
+                )
+            }
+    }
+
+    fun getRecentMessageEvaluationsPaged(
+        targetId: Long,
+        page: Int,
+        pageSize: Int = 8,
+    ): Pair<List<WatchMessageEvaluation>, Long> = transaction(database) {
+        val total = WatchMessageEvaluations.selectAll()
+            .where { WatchMessageEvaluations.targetId eq targetId }
+            .count()
+        val offset = (page.coerceAtLeast(0) * pageSize).toLong()
+        val items = WatchMessageEvaluations.selectAll()
+            .where { WatchMessageEvaluations.targetId eq targetId }
+            .orderBy(WatchMessageEvaluations.createdAt, SortOrder.DESC)
+            .limit(pageSize)
+            .offset(offset)
+            .map {
+                WatchMessageEvaluation(
+                    id = it[WatchMessageEvaluations.id],
+                    cycleId = it[WatchMessageEvaluations.cycleId],
+                    targetId = it[WatchMessageEvaluations.targetId],
+                    guildId = it[WatchMessageEvaluations.guildId],
+                    userId = it[WatchMessageEvaluations.userId],
+                    channelId = it[WatchMessageEvaluations.channelId],
+                    messageId = it[WatchMessageEvaluations.messageId],
+                    messageExcerpt = it[WatchMessageEvaluations.messageExcerpt],
+                    label = MessageEvalLabel.fromString(it[WatchMessageEvaluations.label]),
+                    baseDelta = it[WatchMessageEvaluations.baseDelta],
+                    category = it[WatchMessageEvaluations.category],
+                    commentJa = it[WatchMessageEvaluations.commentJa],
+                    createdAt = it[WatchMessageEvaluations.createdAt],
+                )
+            }
+        items to total
+    }
 
     fun sumAiViolationDeltaBetween(targetId: Long, fromMillis: Long, toMillis: Long): Double = transaction(database) {
         WatchScoreEvents.selectAll()
