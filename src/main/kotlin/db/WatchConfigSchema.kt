@@ -324,6 +324,12 @@ class WatchConfigService(private val database: Database) {
             .map { it.toTarget() }
     }
 
+    fun listActiveTargetsByUserId(userId: String): List<WatchTarget> = transaction(database) {
+        WatchTargets.selectAll()
+            .where { (WatchTargets.userId eq userId) and (WatchTargets.active eq true) }
+            .map { it.toTarget() }
+    }
+
     fun updateTargetCurrentCycle(targetId: Long, cycleId: Long?) {
         transaction(database) {
             WatchTargets.update({ WatchTargets.id eq targetId }) {

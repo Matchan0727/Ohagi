@@ -118,7 +118,7 @@ object VoteBanService {
      */
     fun startIncidentReportVote(
         guild: Guild,
-        fallbackChannel: TextChannel,
+        fallbackChannel: TextChannel? = null,
         target: WatchTarget,
         reporterUserId: String,
         incidentPlace: String,
@@ -151,8 +151,9 @@ object VoteBanService {
             }
         }
 
-        val postChannelId = watchConfigService.resolveStatusChannelId(target, config) ?: fallbackChannel.id
-        val postChannel = guild.getTextChannelById(postChannelId) ?: fallbackChannel
+        val postChannelId = watchConfigService.resolveStatusChannelId(target, config) ?: fallbackChannel?.id
+        val postChannel = postChannelId?.let { guild.getTextChannelById(it) } ?: fallbackChannel
+            ?: return StartVoteResult(false, "監視対象サーバーに専用ステータスチャンネルが設定されていないため報告投票を開始できません。")
         val expiresAt = System.currentTimeMillis() + config.voteDurationMinutes.coerceAtLeast(1) * 60_000L
         val formattedReason = "[$incidentPlace] $detail"
 
@@ -243,6 +244,9 @@ object VoteBanService {
         val config = watchConfigService.getOrCreateConfig(guild.id)
         if (target != null) {
             updateVoteMessage(guild, closed, target, tally, config.voteMinYesVotes, config.votePassRatio)
+            OhagiBot.scope.launch {
+                repositionTargetStatusBoard(guild, target)
+            }
         }
         return true to "投票 `#${voteId}` を中止しました。"
     }
@@ -298,6 +302,8 @@ object VoteBanService {
                     sourceMessageExcerpt = "[${report.incidentPlace}] ${report.detail}".take(500),
                     actorUserId = vote.initiatorUserId,
                 )
+                // スコア変動後も監視継続中（ACTIVE）ならステータスカードを最下部へ再配置
+                repositionTargetStatusBoard(guild, target)
             } else {
                 val detail = "投票#${voteId}可決（賛成${tally.yesCount} / 反対${tally.noCount}）: ${vote.reason}"
                 WatchOrchestrator.triggerExternalBan(
@@ -309,6 +315,24 @@ object VoteBanService {
                     actorUserId = vote.initiatorUserId,
                 )
             }
+        } else {
+            // 投票否決時はステータスカードを最下部へ再配置
+            repositionTargetStatusBoard(guild, target)
+        }
+    }
+
+    /**
+     * 投票終了後にステータスカードが上へ流れないよう、ACTIVEサイクルであれば専用チャンネル最下部へ自動再配置する。
+     */
+    private suspend fun repositionTargetStatusBoard(guild: Guild, target: WatchTarget) {
+        WatchOrchestrator.withTargetLock(guild.id, target.userId) {
+            val latestTarget = watchConfigService.getTargetById(target.id) ?: return@withTargetLock
+            if (!latestTarget.active) return@withTargetLock
+            val latestCycle = latestTarget.currentCycleId?.let { watchCycleService.getCycleById(it) }
+                ?: watchCycleService.getLatestCycleByTarget(latestTarget.id)
+                ?: return@withTargetLock
+            if (latestCycle.status != WatchCycleStatus.ACTIVE) return@withTargetLock
+            StatusBoardService.repositionStatusBoard(guild, latestTarget, latestCycle)
         }
     }
 

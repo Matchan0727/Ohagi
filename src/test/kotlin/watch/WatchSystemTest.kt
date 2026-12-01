@@ -764,5 +764,30 @@ class WatchSystemTest {
 
         // ユーザーインストール時の許可スコープキー形式
         assertEquals("user:12345", jp.simplespace.db.GuildFeatureService.userScopeKey("12345"))
+
+        // サーバー外メッセージ通報コンテキストキャッシュとモーダル構築
+        val extKey = jp.simplespace.discord.listeners.WatchInteractionListener.cacheExternalReportContext(
+            jp.simplespace.discord.listeners.ExternalReportContext(
+                authorUserId = "u1",
+                authorDisplayName = "T氏",
+                reporterUserId = "reporter1",
+                placeLabel = "外部サーバー（サーバー外発言）",
+                messageExcerpt = "外部サーバーでの問題発言",
+                jumpUrl = null,
+            )
+        )
+        val cachedExt = jp.simplespace.discord.listeners.WatchInteractionListener.getExternalReportContext(extKey)
+        assertNotNull(cachedExt)
+        assertEquals("外部サーバーでの問題発言", cachedExt.messageExcerpt)
+
+        val extModal = jp.simplespace.discord.listeners.WatchInteractionListener.buildExternalReportModal(
+            targetId = 9L,
+            targetDisplayName = "T氏",
+            watchGuildName = "メイン鯖",
+            reportConfig = defaultCfg,
+            cacheKey = extKey,
+        )
+        assertEquals("watch_ext_report_modal:9:$extKey", extModal.id)
+        assertEquals(3, extModal.components.size)
     }
 }

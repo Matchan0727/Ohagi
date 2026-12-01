@@ -43,16 +43,106 @@ import net.dv8tion.jda.api.interactions.commands.Command
 import net.dv8tion.jda.api.modals.Modal
 import java.awt.Color
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+data class ExternalReportContext(
+    val authorUserId: String,
+    val authorDisplayName: String,
+    val reporterUserId: String,
+    val placeLabel: String,
+    val messageExcerpt: String,
+    val jumpUrl: String?,
+    val createdAt: Long = System.currentTimeMillis(),
+)
 
 class WatchInteractionListener : ListenerAdapter() {
     companion object {
         private const val REFRESH_COOLDOWN_MILLIS = 30_000L
+        private const val EXTERNAL_REPORT_TTL_MILLIS = 15L * 60_000L
         private val lastRefreshByTarget = ConcurrentHashMap<Long, Long>()
+        private val externalReportContexts = ConcurrentHashMap<String, ExternalReportContext>()
         const val MODAL_REPORT_PREFIX = "watch_report_modal:"
+        const val SELECT_EXT_REPORT_GUILD_PREFIX = "watch_ext_report_guild_select:"
+        const val MODAL_EXT_REPORT_PREFIX = "watch_ext_report_modal:"
         const val SELECT_FEEDBACK_PREFIX = "watch_feedback_select:"
         const val MODAL_FEEDBACK_PREFIX = "watch_feedback_modal:"
         const val MODAL_FEEDBACK_MSG_PREFIX = "watch_feedback_msg_modal:"
+
+        fun cacheExternalReportContext(ctx: ExternalReportContext): String {
+            val now = System.currentTimeMillis()
+            if (externalReportContexts.size > 500) {
+                externalReportContexts.entries.removeIf { now - it.value.createdAt > EXTERNAL_REPORT_TTL_MILLIS }
+            }
+            val key = UUID.randomUUID().toString().replace("-", "").take(12)
+            externalReportContexts[key] = ctx
+            return key
+        }
+
+        fun getExternalReportContext(key: String): ExternalReportContext? {
+            val ctx = externalReportContexts[key] ?: return null
+            if (System.currentTimeMillis() - ctx.createdAt > EXTERNAL_REPORT_TTL_MILLIS) {
+                externalReportContexts.remove(key)
+                return null
+            }
+            return ctx
+        }
+
+        fun buildExternalReportModal(
+            targetId: Long,
+            targetDisplayName: String,
+            watchGuildName: String,
+            reportConfig: WatchTargetReportConfig,
+            cacheKey: String,
+        ): Modal {
+            val p1Label = ReportPunishment.score(reportConfig.preset1).displayName
+            val p2Label = ReportPunishment.score(reportConfig.preset2).displayName
+            val p3Label = ReportPunishment.score(reportConfig.preset3).displayName
+            val punishmentMenu = StringSelectMenu.create("punishment_type")
+                .addOption(p1Label, "PRESET_1")
+                .addOption(p2Label, "PRESET_2")
+                .addOption(p3Label, "PRESET_3")
+                .addOption(ReportPunishmentType.CUSTOM.displayName, ReportPunishmentType.CUSTOM.name)
+                .addOption(ReportPunishmentType.BAN.displayName, ReportPunishmentType.BAN.name)
+                .setDefaultValues("PRESET_2")
+                .build()
+
+            val (customLabel, customDesc, customPlaceholder) = if (reportConfig.allowNegativeDelta) {
+                Triple(
+                    "違反度の自由指定（任意・マイナス可）",
+                    "数値を入力するとその変動値が適用されます（-100〜100、0不可）",
+                    "例: 10、-5、12.5（空欄なら上のプリセットを使用）",
+                )
+            } else {
+                Triple(
+                    "違反度の自由加算数（任意）",
+                    "数値を入力するとその加算数が適用されます（0.1〜100）",
+                    "例: 10 や 12.5（空欄なら上のプリセットを使用）",
+                )
+            }
+
+            val customScoreInput = TextInput.create("custom_score_delta", TextInputStyle.SHORT)
+                .setPlaceholder(customPlaceholder)
+                .setMaxLength(10)
+                .setRequired(false)
+                .build()
+
+            val noteInput = TextInput.create("report_note", TextInputStyle.PARAGRAPH)
+                .setPlaceholder("例: 外部サーバーで暴言を吐いていたため通報（空欄でも発言内容は自動添付されます）")
+                .setMaxLength(500)
+                .setRequired(false)
+                .build()
+
+            val safeName = targetDisplayName.take(14)
+            val safeGuild = watchGuildName.take(12)
+            return Modal.create("$MODAL_EXT_REPORT_PREFIX$targetId:$cacheKey", "🚨 $safeName 通報 ($safeGuild)")
+                .addComponents(
+                    Label.of("提案する処罰内容", punishmentMenu),
+                    Label.of(customLabel, customDesc, customScoreInput),
+                    Label.of("補足コメント（任意）", "対象メッセージの内容は自動で投票カードに引用されます", noteInput),
+                )
+                .build()
+        }
 
         fun parseFeedbackExpectedDelta(raw: String?): Double? {
             if (raw.isNullOrBlank()) return null
@@ -354,6 +444,10 @@ class WatchInteractionListener : ListenerAdapter() {
     }
 
     override fun onStringSelectInteraction(event: StringSelectInteractionEvent) {
+        if (event.componentId.startsWith(SELECT_EXT_REPORT_GUILD_PREFIX)) {
+            handleExternalReportGuildSelect(event)
+            return
+        }
         val guild = event.guild ?: return
         if (event.componentId.startsWith(SELECT_FEEDBACK_PREFIX)) {
             handleFeedbackEventSelect(event, guild)
@@ -382,6 +476,10 @@ class WatchInteractionListener : ListenerAdapter() {
     }
 
     override fun onModalInteraction(event: ModalInteractionEvent) {
+        if (event.modalId.startsWith(MODAL_EXT_REPORT_PREFIX)) {
+            handleExternalReportModalSubmit(event)
+            return
+        }
         val guild = event.guild ?: return
         if (event.modalId.startsWith(MODAL_REPORT_PREFIX)) {
             handleIncidentReportModalSubmit(event, guild)
@@ -552,6 +650,109 @@ class WatchInteractionListener : ListenerAdapter() {
             simpleTitleAndDescriptionContainer(
                 if (result.success) "🚨 違反報告＆処罰投票を開始しました" else "開始できませんでした",
                 result.message,
+                if (result.success) Color(0x2E, 0xCC, 0x71) else Color.RED,
+            )
+        ).setAllowedMentions(emptyList()).useComponentsV2().setEphemeral(true).queue()
+    }
+
+    private fun handleExternalReportGuildSelect(event: StringSelectInteractionEvent) {
+        val cacheKey = event.componentId.substringAfter(SELECT_EXT_REPORT_GUILD_PREFIX)
+        val ctx = getExternalReportContext(cacheKey)
+        if (ctx == null || ctx.reporterUserId != event.user.id) {
+            event.replyComponents(
+                simpleTitleAndDescriptionContainer("期限切れ", "通報セッションの有効期限が切れました。もう一度メッセージから通報してください。", Color.RED)
+            ).useComponentsV2().setEphemeral(true).queue()
+            return
+        }
+        val targetId = event.values.firstOrNull()?.toLongOrNull() ?: return
+        val target = watchConfigService.getTargetById(targetId)
+        val watchGuild = target?.let { event.jda.getGuildById(it.guildId) }
+        if (target == null || !target.active || watchGuild == null || !WatchPermissions.isFeatureEnabled(watchGuild.id)) {
+            event.replyComponents(simpleTitleAndDescriptionContainer("エラー", "対象の監視サーバーが見つかりません。", Color.RED))
+                .useComponentsV2().setEphemeral(true).queue()
+            return
+        }
+        val displayName = watchGuild.getMemberById(target.userId)?.effectiveName ?: ctx.authorDisplayName
+        val reportConfig = watchConfigService.getTargetReportConfig(watchGuild.id, target.id)
+        event.replyModal(
+            buildExternalReportModal(
+                targetId = target.id,
+                targetDisplayName = displayName,
+                watchGuildName = watchGuild.name,
+                reportConfig = reportConfig,
+                cacheKey = cacheKey,
+            )
+        ).queue()
+    }
+
+    private fun handleExternalReportModalSubmit(event: ModalInteractionEvent) {
+        val parts = event.modalId.substringAfter(MODAL_EXT_REPORT_PREFIX).split(":")
+        val targetId = parts.getOrNull(0)?.toLongOrNull() ?: return
+        val cacheKey = parts.getOrNull(1) ?: return
+
+        val ctx = getExternalReportContext(cacheKey)
+        if (ctx == null || ctx.reporterUserId != event.user.id) {
+            event.replyComponents(
+                simpleTitleAndDescriptionContainer("期限切れ", "通報セッションの有効期限が切れました。もう一度メッセージから通報してください。", Color.RED)
+            ).useComponentsV2().setEphemeral(true).queue()
+            return
+        }
+
+        val target = watchConfigService.getTargetById(targetId)
+        val watchGuild = target?.let { event.jda.getGuildById(it.guildId) }
+        if (target == null || !target.active || watchGuild == null || !WatchPermissions.isFeatureEnabled(watchGuild.id)) {
+            event.replyComponents(simpleTitleAndDescriptionContainer("エラー", "対象の監視データが見つかりません。", Color.RED))
+                .useComponentsV2().setEphemeral(true).queue()
+            return
+        }
+        val reporterIsMember = watchGuild.getMemberById(event.user.id) != null ||
+            runCatching { watchGuild.retrieveMemberById(event.user.id).complete() }.getOrNull() != null
+        if (!reporterIsMember) {
+            event.replyComponents(
+                simpleTitleAndDescriptionContainer("権限エラー", "通報先サーバーのメンバーではないため通報できません。", Color.RED)
+            ).useComponentsV2().setEphemeral(true).queue()
+            return
+        }
+
+        val reportConfig = watchConfigService.getTargetReportConfig(watchGuild.id, target.id)
+        val (punishment, punishmentError) = resolveReportPunishment(
+            selectedPresetRaw = event.getValue("punishment_type")?.asStringList?.firstOrNull(),
+            customDeltaRaw = event.getValue("custom_score_delta")?.asString,
+            reportConfig = reportConfig,
+        )
+        if (punishment == null) {
+            event.replyComponents(
+                simpleTitleAndDescriptionContainer("入力エラー", punishmentError ?: "処罰内容の指定が不正です。", Color.RED)
+            ).useComponentsV2().setEphemeral(true).queue()
+            return
+        }
+
+        val note = event.getValue("report_note")?.asString?.trim()?.takeIf { it.isNotEmpty() }
+        val combinedDetail = buildString {
+            if (note != null) {
+                append(note)
+                append("\n")
+            }
+            append("【対象発言】\n> ")
+            append(ctx.messageExcerpt.replace("\n", "\n> "))
+        }.take(1400)
+
+        externalReportContexts.remove(cacheKey)
+
+        val result = VoteBanService.startIncidentReportVote(
+            guild = watchGuild,
+            fallbackChannel = null,
+            target = target,
+            reporterUserId = event.user.id,
+            incidentPlace = ctx.placeLabel,
+            punishment = punishment,
+            detail = combinedDetail,
+        )
+        val guildPrefix = if (result.success) "**${watchGuild.name}** の " else ""
+        event.replyComponents(
+            simpleTitleAndDescriptionContainer(
+                if (result.success) "🚨 サーバー外発言の通報＆投票を開始しました" else "開始できませんでした",
+                "$guildPrefix${result.message}",
                 if (result.success) Color(0x2E, 0xCC, 0x71) else Color.RED,
             )
         ).setAllowedMentions(emptyList()).useComponentsV2().setEphemeral(true).queue()
