@@ -99,7 +99,7 @@ data class WatchVcConfig(
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
     companion object {
-        const val DEFAULT_MIN_SPEECH_MS = 600
+        const val DEFAULT_MIN_SPEECH_MS = 250
         const val DEFAULT_SILENCE_FLUSH_MS = 3500
         const val DEFAULT_MAX_CHUNK_SECONDS = 20
         const val DEFAULT_RMS_THRESHOLD = 220.0
@@ -825,7 +825,7 @@ class WatchConfigService(private val database: Database) {
                             guildId = row[WatchVcConfigs.guildId],
                             enabled = row[WatchVcConfigs.enabled],
                             autoJoin = row[WatchVcConfigs.autoJoin],
-                            minSpeechMs = row[WatchVcConfigs.minSpeechMs].coerceIn(200, 3000),
+                            minSpeechMs = row[WatchVcConfigs.minSpeechMs].coerceIn(150, 3000),
                             silenceFlushMs = row[WatchVcConfigs.silenceFlushMs].coerceIn(1500, 8000),
                             maxChunkSeconds = row[WatchVcConfigs.maxChunkSeconds].coerceIn(8, 30),
                             rmsThreshold = row[WatchVcConfigs.rmsThreshold].coerceIn(50.0, 2000.0),
@@ -846,7 +846,7 @@ class WatchConfigService(private val database: Database) {
         val next = updater(current)
         val updated = next.copy(
             guildId = guildId,
-            minSpeechMs = next.minSpeechMs.coerceIn(200, 3000),
+            minSpeechMs = next.minSpeechMs.coerceIn(150, 3000),
             silenceFlushMs = next.silenceFlushMs.coerceIn(1500, 8000),
             maxChunkSeconds = next.maxChunkSeconds.coerceIn(8, 30),
             rmsThreshold = next.rmsThreshold.coerceIn(50.0, 2000.0),

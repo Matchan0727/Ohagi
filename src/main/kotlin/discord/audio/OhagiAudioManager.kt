@@ -37,7 +37,7 @@ object OhagiAudioManager {
         )
         if (ttsChannelId != null) {
             audioManager.openAudioConnection(guild.getVoiceChannelById(ttsChannelId)!!)
-            jp.simplespace.watch.WatchVoiceMonitor.attachIfEnabled(guild)
+            jp.simplespace.watch.WatchVoiceMonitor.attachIfEnabled(guild, forceAttach = true)
         }
     }
 

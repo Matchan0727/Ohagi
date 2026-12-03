@@ -129,6 +129,7 @@ object OhagiBot {
             PendingBanManager.restorePendingBans(jda)
             VoteBanService.restoreOpenVotes(jda)
             ScoreDecayScheduler.start(jda)
+            jp.simplespace.watch.WatchVoiceMonitor.restoreOnReady(jda)
             logger.info("正常に動作しています。")
         }
 

@@ -937,8 +937,8 @@ private class WatchConfigVcSub : SlashCommand() {
         options = listOf(
             OptionData(OptionType.BOOLEAN, "enabled", "VC音声監視を有効にするか（デフォルト false）", false),
             OptionData(OptionType.BOOLEAN, "auto_join", "監視対象ユーザーがVCに入ったら自動参加・退出するか（デフォルト false）", false),
-            OptionData(OptionType.INTEGER, "min_speech_ms", "AI審査対象とする最小発話時間(ms)（200〜3000、デフォルト 600）", false)
-                .setRequiredRange(200, 3000),
+            OptionData(OptionType.INTEGER, "min_speech_ms", "AI審査対象とする最小発話時間(ms)（150〜3000、デフォルト 250）", false)
+                .setRequiredRange(150, 3000),
             OptionData(OptionType.INTEGER, "silence_flush_ms", "連続発話をまとめる無音待機時間(ms)（1500〜8000、デフォルト 3500）", false)
                 .setRequiredRange(1500, 8000),
             OptionData(OptionType.NUMBER, "rms_threshold", "発話検知の音量しきい値 RMS（50〜2000、デフォルト 220）", false)
@@ -971,6 +971,9 @@ private class WatchConfigVcSub : SlashCommand() {
             }
             if (updated.enabled) {
                 jp.simplespace.watch.WatchVoiceMonitor.attachIfEnabled(guild)
+                if (updated.autoJoin) {
+                    jp.simplespace.watch.WatchVoiceMonitor.autoJoinIfTargetPresent(guild)
+                }
             } else {
                 jp.simplespace.watch.WatchVoiceMonitor.detach(guild.id, closeIfAutoJoined = true)
             }
@@ -980,9 +983,12 @@ private class WatchConfigVcSub : SlashCommand() {
         }
 
         val monitoringNow = jp.simplespace.watch.WatchVoiceMonitor.isMonitoring(guild.id)
-        val connectedVc = guild.audioManager.connectedChannel?.name
+        val connectedVc = guild.audioManager.connectedChannel?.name ?: guild.selfMember.voiceState?.channel?.name
+        val stats = jp.simplespace.watch.WatchVoiceMonitor.getSessionStats(guild.id)
         val statusLine = if (monitoringNow && connectedVc != null) {
             "🟢 監視稼働中（VC: **$connectedVc**）"
+        } else if (monitoringNow) {
+            "🟡 接続準備中（受信ハンドラ装着済み）"
         } else {
             "⚫ 待機中（VC未接続またはOFF）"
         }
@@ -992,6 +998,9 @@ private class WatchConfigVcSub : SlashCommand() {
             append("- **自動参加・自動退出**: **${if (cfg.autoJoin) "ON" else "OFF"}**（OFF時は `/join` で参加中のVCを監視）\n")
             append("- **最小発話時間**: `${cfg.minSpeechMs}ms` | **連続発話まとめ無音待機**: `${cfg.silenceFlushMs}ms`\n")
             append("- **音量しきい値 (RMS)**: `${String.format(Locale.US, "%.0f", cfg.rmsThreshold)}`\n")
+            if (stats != null) {
+                append("- **現セッション統計**: 受信フレーム `${stats.receivedUserFrames}` / 対象有音 `${stats.receivedTargetVoicedFrames}` / AI審査 `${stats.evaluatedChunks}回` / 短発話スキップ `${stats.droppedShortChunks}回`\n")
+            }
             append("-# ※ VC専用モデル・思考量は `/watch ai model task:VC_MODERATION` で個別設定できます。")
         }
 

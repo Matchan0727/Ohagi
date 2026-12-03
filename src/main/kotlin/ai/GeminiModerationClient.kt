@@ -237,7 +237,7 @@ class GeminiModerationClient(
     override suspend fun evaluate(request: ModerationEvaluationRequest): Pair<ModerationEvaluationResult, String>? {
         val activeClient = client ?: return null
         val runtime = resolveTaskConfig(
-            task = AiTaskType.MODERATION,
+            task = request.taskType,
             overrideModel = request.overrideModel,
             overrideThinkingLevel = request.overrideThinkingLevel,
         )

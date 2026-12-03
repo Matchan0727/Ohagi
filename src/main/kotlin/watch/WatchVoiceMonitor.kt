@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import net.dv8tion.jda.api.JDA
 import net.dv8tion.jda.api.audio.AudioReceiveHandler
 import net.dv8tion.jda.api.audio.CombinedAudio
 import net.dv8tion.jda.api.audio.UserAudio
@@ -41,16 +42,53 @@ object WatchVoiceMonitor {
     private val sessions = ConcurrentHashMap<String, GuildVoiceSession>()
     private val autoJoinedGuilds = ConcurrentHashMap.newKeySet<String>()
 
+    data class SessionStats(
+        val receivedUserFrames: Long,
+        val receivedTargetVoicedFrames: Long,
+        val evaluatedChunks: Long,
+        val droppedShortChunks: Long,
+    )
+
     fun isMonitoring(guildId: String): Boolean = sessions.containsKey(guildId)
 
+    fun getSessionStats(guildId: String): SessionStats? = sessions[guildId]?.snapshotStats()
+
     /**
-     * VC監視が有効なサーバーでBotがVC接続中であれば受信ハンドラをアタッチする。
+     * Bot起動時に、VC監視が有効なサーバーの接続状態復元および自動参加を行う。
      */
-    fun attachIfEnabled(guild: Guild) {
+    fun restoreOnReady(jda: JDA) {
+        OhagiBot.scope.launch {
+            jda.guilds.forEach { guild ->
+                runCatching {
+                    if (!WatchPermissions.isFeatureEnabled(guild.id)) return@forEach
+                    val vcCfg = watchConfigService.getVcConfig(guild.id)
+                    if (!vcCfg.enabled) return@forEach
+                    if (guild.audioManager.isConnected || guild.selfMember.voiceState?.inAudioChannel() == true) {
+                        attachIfEnabled(guild, forceAttach = true)
+                    } else if (vcCfg.autoJoin) {
+                        autoJoinIfTargetPresent(guild)
+                    }
+                }.onFailure {
+                    OhagiBot.logger.warn("VC監視の起動時復元に失敗しました: guild={}", guild.id, it)
+                }
+            }
+        }
+    }
+
+    /**
+     * VC監視が有効なサーバーでBotがVC接続中（または接続開始直後）であれば受信ハンドラをアタッチする。
+     * openAudioConnection() 直後は JDA の isConnected / connectedChannel がまだ false / null のため、
+     * 接続開始元からは forceAttach = true で呼び出すこと。
+     */
+    fun attachIfEnabled(guild: Guild, forceAttach: Boolean = false) {
         if (!WatchPermissions.isFeatureEnabled(guild.id)) return
         val vcCfg = watchConfigService.getVcConfig(guild.id)
         if (!vcCfg.enabled) return
-        if (!guild.audioManager.isConnected && guild.audioManager.connectedChannel == null) return
+        val inVoice = forceAttach ||
+            guild.audioManager.isConnected ||
+            guild.audioManager.connectedChannel != null ||
+            guild.selfMember.voiceState?.inAudioChannel() == true
+        if (!inVoice) return
 
         val existing = sessions[guild.id]
         if (existing != null) {
@@ -62,7 +100,50 @@ object WatchVoiceMonitor {
         sessions[guild.id] = session
         guild.audioManager.receivingHandler = session
         session.startTicker()
-        OhagiBot.logger.info("VC音声監視を開始しました: guild={}", guild.id)
+        OhagiBot.logger.info(
+            "VC音声監視を開始しました: guild={}, vc={}, minSpeechMs={}, rmsThreshold={}",
+            guild.id,
+            guild.audioManager.connectedChannel?.name ?: guild.selfMember.voiceState?.channel?.name ?: "(接続中)",
+            vcCfg.minSpeechMs,
+            vcCfg.rmsThreshold,
+        )
+    }
+
+    /**
+     * 既にVC内にいるアクティブ監視対象ユーザーを探し、autoJoinが有効なら自動参加する。
+     */
+    fun autoJoinIfTargetPresent(guild: Guild): Boolean {
+        if (!WatchPermissions.isFeatureEnabled(guild.id)) return false
+        val vcCfg = watchConfigService.getVcConfig(guild.id)
+        if (!vcCfg.enabled || !vcCfg.autoJoin) return false
+        val audioManager = guild.audioManager
+        if (audioManager.isConnected || audioManager.connectedChannel != null || guild.selfMember.voiceState?.inAudioChannel() == true) {
+            attachIfEnabled(guild, forceAttach = true)
+            return false
+        }
+
+        val activeTargets = watchConfigService.listTargets(guild.id, activeOnly = true)
+            .filter { t ->
+                val cycle = t.currentCycleId?.let { watchCycleService.getCycleById(it) }
+                cycle?.status == WatchCycleStatus.ACTIVE
+            }
+            .map { it.userId }
+            .toSet()
+        if (activeTargets.isEmpty()) return false
+
+        val targetVc = guild.voiceChannels.firstOrNull { vc ->
+            vc.members.any { !it.user.isBot && it.id in activeTargets }
+        } ?: return false
+
+        return runCatching {
+            audioManager.openAudioConnection(targetVc)
+            autoJoinedGuilds += guild.id
+            attachIfEnabled(guild, forceAttach = true)
+            OhagiBot.logger.info("既存VC内の監視対象ユーザーを検知し自動接続しました: guild={}, vc={}", guild.id, targetVc.name)
+            true
+        }.onFailure {
+            OhagiBot.logger.warn("VC自動接続に失敗しました: guild={}, vc={}", guild.id, targetVc.id, it)
+        }.getOrDefault(false)
     }
 
     fun detach(guildId: String, closeIfAutoJoined: Boolean = false) {
@@ -94,7 +175,7 @@ object WatchVoiceMonitor {
                 autoJoinedGuilds.remove(guild.id)
                 detach(guild.id)
             } else {
-                attachIfEnabled(guild)
+                attachIfEnabled(guild, forceAttach = true)
             }
             return
         }
@@ -108,14 +189,14 @@ object WatchVoiceMonitor {
         val audioManager = guild.audioManager
 
         // 自動参加: 監視対象ユーザーがVCに入り、BotがまだどのVCにも入っていない場合
-        if (vcCfg.autoJoin && joinedChannel != null && !audioManager.isConnected && audioManager.connectedChannel == null) {
+        if (vcCfg.autoJoin && joinedChannel != null && !audioManager.isConnected && audioManager.connectedChannel == null && guild.selfMember.voiceState?.inAudioChannel() != true) {
             val target = watchConfigService.getTarget(guild.id, event.member.id, activeOnly = true)
             val cycle = target?.currentCycleId?.let { watchCycleService.getCycleById(it) }
             if (target != null && cycle?.status == WatchCycleStatus.ACTIVE) {
                 runCatching {
                     audioManager.openAudioConnection(joinedChannel)
                     autoJoinedGuilds += guild.id
-                    attachIfEnabled(guild)
+                    attachIfEnabled(guild, forceAttach = true)
                     OhagiBot.logger.info(
                         "監視対象ユーザーのVC参加を検知し自動接続しました: guild={}, vc={}, user={}",
                         guild.id,
@@ -179,6 +260,18 @@ object WatchVoiceMonitor {
         private var targetUserIdSet: Set<String> = emptySet()
         private var tickerJob: Job? = null
 
+        private val receivedUserFrames = AtomicLong(0L)
+        private val receivedTargetVoicedFrames = AtomicLong(0L)
+        private val evaluatedChunks = AtomicLong(0L)
+        private val droppedShortChunks = AtomicLong(0L)
+
+        fun snapshotStats(): SessionStats = SessionStats(
+            receivedUserFrames = receivedUserFrames.get(),
+            receivedTargetVoicedFrames = receivedTargetVoicedFrames.get(),
+            evaluatedChunks = evaluatedChunks.get(),
+            droppedShortChunks = droppedShortChunks.get(),
+        )
+
         override fun canReceiveCombined(): Boolean = true
         override fun canReceiveUser(): Boolean = true
 
@@ -234,6 +327,15 @@ object WatchVoiceMonitor {
             val rms = computeRms16Be(pcm)
             val isVoiced = rms >= vcCfg.rmsThreshold
             val activeTargets = getActiveTargetUserIds(now)
+            if (receivedUserFrames.incrementAndGet() == 1L) {
+                OhagiBot.logger.info(
+                    "VC音声パケットを初回受信しました: guild={}, user={}, isTarget={}, rms={}",
+                    guildId,
+                    user.id,
+                    user.id in activeTargets,
+                    String.format(Locale.US, "%.1f", rms),
+                )
+            }
 
             if (user.id !in activeTargets) {
                 if (isVoiced) {
@@ -248,6 +350,7 @@ object WatchVoiceMonitor {
             }
 
             if (isVoiced) {
+                receivedTargetVoicedFrames.incrementAndGet()
                 val buf = speechBuffers.computeIfAbsent(user.id) { TargetSpeechBuffer(user.id, now) }
                 synchronized(buf) {
                     buf.lastVoicedMs = now
@@ -283,6 +386,14 @@ object WatchVoiceMonitor {
                 val chunk = synchronized(removed) {
                     val voicedMs = removed.voicedFrames * 20
                     if (voicedMs < vcCfg.minSpeechMs || removed.pcmOut.size() == 0) {
+                        droppedShortChunks.incrementAndGet()
+                        OhagiBot.logger.info(
+                            "VC音声チャンクを最小発話時間未満のためスキップ: guild={}, user={}, voicedMs={}ms < minSpeechMs={}ms",
+                            guildId,
+                            removed.userId,
+                            voicedMs,
+                            vcCfg.minSpeechMs,
+                        )
                         null
                     } else {
                         val windowStart = removed.startMs - PRE_CONTEXT_MILLIS
@@ -305,6 +416,7 @@ object WatchVoiceMonitor {
             }
 
             toEvaluate.forEach { chunk ->
+                evaluatedChunks.incrementAndGet()
                 OhagiBot.scope.launch {
                     evaluateVoiceChunk(guildId, chunk)
                 }
@@ -341,18 +453,24 @@ object WatchVoiceMonitor {
 
     private suspend fun evaluateVoiceChunk(guildId: String, chunk: FlushedSpeechChunk) {
         val aiClient = OhagiBot.aiModerationClient
-        if (aiClient == null || !aiClient.isConfigured) return
+        if (aiClient == null || !aiClient.isConfigured) {
+            OhagiBot.logger.warn("VC音声評価スキップ: Geminiクライアント未設定 guild={}", guildId)
+            return
+        }
 
         val guild = OhagiBot.jda.getGuildById(guildId) ?: return
         if (!WatchPermissions.isFeatureEnabled(guild.id)) return
         val config = watchConfigService.getOrCreateConfig(guild.id)
-        if (!config.aiEnabled) return
+        if (!config.aiEnabled) {
+            OhagiBot.logger.info("VC音声評価スキップ: サーバーのAI監視がOFF guild={}", guild.id)
+            return
+        }
 
         val target = watchConfigService.getTarget(guild.id, chunk.userId, activeOnly = true) ?: return
         val cycle = target.currentCycleId?.let { watchCycleService.getCycleById(it) } ?: return
         if (cycle.status != WatchCycleStatus.ACTIVE) return
 
-        val vc = guild.audioManager.connectedChannel
+        val vc = guild.audioManager.connectedChannel ?: guild.selfMember.voiceState?.channel
         val vcName = vc?.name ?: "VC"
         val vcId = vc?.id
 
@@ -367,9 +485,10 @@ object WatchVoiceMonitor {
                 bytes = targetWav,
             )
         )
-        val hasContextMix = chunk.combinedMixPcm != null && chunk.combinedMixPcm.isNotEmpty()
+        val mixPcm = chunk.combinedMixPcm
+        val hasContextMix = mixPcm != null && mixPcm.isNotEmpty()
         if (hasContextMix) {
-            val mixWav = pcm48kStereoBeToWav16kMonoLe(chunk.combinedMixPcm!!)
+            val mixWav = pcm48kStereoBeToWav16kMonoLe(mixPcm)
             if (mixWav.size > 44) {
                 attachments += ModerationAttachment(
                     fileName = "vc_context_mix.wav",
@@ -392,6 +511,7 @@ object WatchVoiceMonitor {
         val triggerNote = buildString {
             append("これはVC（#${vcName}）内での音声発話の審査です。")
             append("添付1の `vc_target_speech.wav` が監視対象ユーザー本人（${targetDisplayName}）の単独音声（有音約${durationSec}秒）です。")
+            append("まず添付音声を正確に聴き取り、サーバー固有のNGルール（特定の禁止ワード・口癖・語尾・暴言など）に該当する発言があれば、短い単語であっても見逃さず違反として判定してください。")
             if (hasContextMix) {
                 append("添付2の `vc_context_mix.wav` は発話の直前〜直後を含むVC全体の会話ミックス音声（周囲話者: ${chunk.otherSpeakerNames.joinToString(", ")}）です。")
                 append("声のトーン・笑い声・周囲の掛け合いや反応も踏まえて、軽い冗談か実際のルール違反・暴言かを判断してください。")
@@ -411,21 +531,31 @@ object WatchVoiceMonitor {
             targetMessages = listOf("[VC音声発話 (${durationSec}秒)] 添付音声を聴き取ってサーバールールに基づき審査してください。"),
             attachments = attachments,
             triggerNote = triggerNote,
+            taskType = AiTaskType.VC_MODERATION,
             overrideModel = taskCfg?.modelName,
             overrideThinkingLevel = taskCfg?.thinkingLevel,
         )
 
         OhagiBot.logger.info(
-            "VC音声バッチ評価を実行: guild={}, vc={}, user={}, voicedMs={}, withContextMix={}",
+            "VC音声バッチ評価を実行: guild={}, vc={}, user={}, voicedMs={}, targetWavBytes={}, withContextMix={}",
             guild.id,
             vcName,
             target.userId,
             chunk.voicedMs,
+            targetWav.size,
             hasContextMix,
         )
 
         val (result, rawJson) = aiClient.evaluate(evalReq) ?: return
         val detectedViolations = result.resolvedViolations()
+        OhagiBot.logger.info(
+            "VC音声バッチ評価結果: guild={}, vc={}, user={}, violations={}, rawJson={}",
+            guild.id,
+            vcName,
+            target.userId,
+            detectedViolations.size,
+            rawJson.take(300),
+        )
         if (detectedViolations.isEmpty()) return
 
         val entries = detectedViolations.mapNotNull { v ->
