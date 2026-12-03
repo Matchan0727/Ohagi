@@ -16,6 +16,7 @@ class ModCommand(config: ApplicationConfig) : SlashCommand() {
             FeatureEnableMod(),
             FeatureDisableMod(),
             FeatureListMod(),
+            VcPocMod(),
         )
     }
 

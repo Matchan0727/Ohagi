@@ -8,6 +8,7 @@ import jp.simplespace.db.AiTaskType
 import jp.simplespace.db.MessageEvalLabel
 import jp.simplespace.db.NewMessageEvaluation
 import jp.simplespace.db.WatchCycleStatus
+import jp.simplespace.db.WatchPrefilterConfig
 import jp.simplespace.db.WatchScoreEventType
 import jp.simplespace.discord.OhagiBot
 import jp.simplespace.watchAiService
@@ -303,7 +304,8 @@ class MessageBatchBuffer(
             nowMillis = now,
         )
 
-        if (!spamResult.isSuspicious && shouldIgnoreMessage(text, hasAttachments, hasStickers, hasUrl, embedImageUrls.isNotEmpty())) {
+        val prefilter = watchConfigService.getPrefilterConfig(guild.id)
+        if (!spamResult.isSuspicious && shouldIgnoreMessage(text, hasAttachments, hasStickers, hasUrl, embedImageUrls.isNotEmpty(), prefilter)) {
             spamDetector.rememberSkipped(guild.id, channelId, message.author.id, spamObs)
             return
         }
@@ -573,10 +575,24 @@ class MessageBatchBuffer(
         }
     }
 
-    internal fun shouldIgnoreText(text: String): Boolean {
-        if (text.isBlank()) return true
-        if (text.length <= 2) return true
-        if (URL_ONLY_REGEX.matches(text)) return true
+    private fun normalizePrefilterWord(raw: String): String =
+        raw.trim().lowercase().replace("　", "").replace(" ", "")
+
+    internal fun shouldIgnoreText(
+        text: String,
+        prefilter: WatchPrefilterConfig = WatchPrefilterConfig(guildId = ""),
+    ): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return true
+        if (URL_ONLY_REGEX.matches(trimmed)) return true
+        if (!trimmed.any { it.isLetterOrDigit() }) return true
+        if (trimmed.length < prefilter.minLength.coerceIn(1, 10)) return true
+
+        val normalized = normalizePrefilterWord(trimmed)
+        if (prefilter.ignoreWords.any { normalizePrefilterWord(it) == normalized }) return true
+        if (normalized.all { it == 'w' || it == 'ｗ' } && prefilter.ignoreWords.any { it.equals("w", ignoreCase = true) }) {
+            return true
+        }
         return false
     }
 
@@ -586,11 +602,12 @@ class MessageBatchBuffer(
         hasStickers: Boolean,
         hasUrl: Boolean = false,
         hasEmbedImages: Boolean = false,
+        prefilter: WatchPrefilterConfig = WatchPrefilterConfig(guildId = ""),
     ): Boolean {
         if (hasAttachments || hasStickers || hasEmbedImages) return false
         // URL を含む場合は Discord の Embed 画像展開を待つため一旦バッチへ通す
         if (hasUrl) return false
-        return shouldIgnoreText(text)
+        return shouldIgnoreText(text, prefilter)
     }
 
     private fun extractEmbedImageUrls(msg: Message): List<String> {

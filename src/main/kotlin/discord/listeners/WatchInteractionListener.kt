@@ -391,6 +391,36 @@ class WatchInteractionListener : ListenerAdapter() {
         val guild = event.guild ?: return
         if (!WatchPermissions.isFeatureEnabled(guild.id)) return
 
+        if (event.name == "watch" && event.subcommandGroup == "target" && event.subcommandName == "status" && event.focusedOption.name == "user") {
+            val member = event.member
+            if (member == null || !WatchPermissions.isGuildWatchAdmin(guild, member)) {
+                event.replyChoices(emptyList()).queue()
+                return
+            }
+            val typed = event.focusedOption.value.lowercase()
+            val targets = watchConfigService.listTargets(guild.id, activeOnly = false)
+                .sortedWith(compareByDescending<jp.simplespace.db.WatchTarget> { it.active }.thenBy { it.id })
+            val choices = targets.mapNotNull { target ->
+                if (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) return@mapNotNull null
+                val displayName = guild.getMemberById(target.userId)?.effectiveName
+                    ?: event.jda.getUserById(target.userId)?.effectiveName
+                    ?: "User"
+                val isHidden = watchConfigService.isHiddenTarget(target.id)
+                val modeBadge = if (isHidden) "🕵️ 隠れ監視" else "🛡️ 通常"
+                val cycle = target.currentCycleId?.let { watchCycleService.getCycleById(it) }
+                val scoreStr = String.format(Locale.US, "%.1f%%", cycle?.currentScore ?: 0.0)
+                val inactiveTag = if (target.active) "" else " [解除済]"
+                val label = "$modeBadge | $displayName ($scoreStr)$inactiveTag - ${target.userId}"
+                if (typed.isBlank() || label.lowercase().contains(typed)) {
+                    Command.Choice(label.take(100), target.userId)
+                } else {
+                    null
+                }
+            }.distinctBy { it.asString }.take(25)
+            event.replyChoices(choices).queue()
+            return
+        }
+
         if (event.name == "watch" && event.subcommandName == "unban" && event.focusedOption.name == "user_id") {
             val typed = event.focusedOption.value.lowercase()
             val bannedCycles = watchCycleService.listBannedCyclesByGuild(guild.id)

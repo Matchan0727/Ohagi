@@ -224,9 +224,24 @@ class WatchSystemTest {
             onTicketSuggested = { _, _, _, _, _, _ -> },
         )
         assertTrue(buffer.shouldIgnoreText(""))
+        assertTrue(buffer.shouldIgnoreText("あ"))
+        assertTrue(buffer.shouldIgnoreText("..."))
         assertTrue(buffer.shouldIgnoreText("草"))
+        assertTrue(buffer.shouldIgnoreText("ｗｗｗｗ"))
         assertTrue(buffer.shouldIgnoreText("https://example.com/test"))
+        assertFalse(buffer.shouldIgnoreText("うゆ"))
+        assertFalse(buffer.shouldIgnoreText("きも"))
         assertFalse(buffer.shouldIgnoreText("おいマジでいい加減にしろ"))
+
+        // カスタムプリフィルタ（無視ワード削除・追加・最小文字数変更）
+        val customPrefilter = jp.simplespace.db.WatchPrefilterConfig(
+            guildId = "g1",
+            minLength = 1,
+            ignoreWords = listOf("おけ"),
+        )
+        assertFalse(buffer.shouldIgnoreText("あ", customPrefilter))
+        assertFalse(buffer.shouldIgnoreText("草", customPrefilter))
+        assertTrue(buffer.shouldIgnoreText("おけ", customPrefilter))
 
         // テキストが空でも添付ファイルやスタンプがあれば審査対象とする
         assertTrue(buffer.shouldIgnoreMessage("", hasAttachments = false, hasStickers = false))

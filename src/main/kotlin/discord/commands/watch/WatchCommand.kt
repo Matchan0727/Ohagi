@@ -61,6 +61,7 @@ class WatchCommand : SlashCommand() {
             WatchConfigVoteSub(),
             WatchConfigAiSub(),
             WatchConfigMentionSub(),
+            WatchConfigPrefilterSub(),
             // score グループ
             WatchScoreAdjustSub(),
             // ai グループ
@@ -239,7 +240,8 @@ private class WatchTargetStatusSub : SlashCommand() {
         help = "監視対象（隠れ監視対象含む）のステータスカードを自分だけに表示します。"
         subcommandGroup = targetGroup()
         options = listOf(
-            OptionData(OptionType.USER, "user", "ステータスカードを確認する監視対象メンバー", true),
+            OptionData(OptionType.STRING, "user", "ステータスカードを確認する監視対象メンバー（補完候補から選択、またはユーザーID）", true)
+                .setAutoComplete(true),
         )
     }
 
@@ -249,10 +251,15 @@ private class WatchTargetStatusSub : SlashCommand() {
         guild!!
         if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
 
-        val targetUser = event.getOption("user")?.asUser ?: return
-        val target = watchConfigService.getTarget(guild.id, targetUser.id, activeOnly = false)
+        val rawUser = event.optString("user")?.trim().orEmpty()
+        val userId = rawUser.removePrefix("<@!").removePrefix("<@").removeSuffix(">").trim()
+        if (userId.isBlank()) {
+            replyEph(event, "入力エラー", "監視対象メンバーを補完候補から選択してください。", Color.RED)
+            return
+        }
+        val target = watchConfigService.getTarget(guild.id, userId, activeOnly = false)
         if (target == null) {
-            replyEph(event, "エラー", "<@${targetUser.id}> は監視対象に登録されていません。", Color.RED)
+            replyEph(event, "エラー", "<@$userId> (`$userId`) は監視対象に登録されていません。", Color.RED)
             return
         }
         if (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
@@ -727,6 +734,173 @@ private class WatchConfigMentionSub : SlashCommand() {
             "- **対象**: $scopeLabel\n- **設定値**: $valueLabel",
             Color(0x2E, 0xCC, 0x71),
         )
+    }
+}
+
+private class WatchConfigPrefilterSub : SlashCommand() {
+    init {
+        name = "prefilter"
+        help = "AI審査前のプリフィルタ（最小文字数・無視ワードの追加/削除/変更/初期化）を管理します。"
+        subcommandGroup = configGroup()
+        options = listOf(
+            OptionData(OptionType.STRING, "action", "実行する操作（省略時は一覧表示／min_length指定時は最小文字数変更）", false)
+                .addChoice("一覧を表示 (list)", "list")
+                .addChoice("無視ワードを追加 (add)", "add")
+                .addChoice("無視ワードを削除 (remove)", "remove")
+                .addChoice("無視ワードを変更 (edit)", "edit")
+                .addChoice("最小文字数を変更 (min_length)", "min_length")
+                .addChoice("デフォルトに戻す (reset)", "reset"),
+            OptionData(OptionType.STRING, "word", "追加・削除・変更前の無視ワード（add/removeはカンマ区切りで複数可）", false),
+            OptionData(OptionType.STRING, "new_word", "変更後の無視ワード（action:edit 時に指定）", false),
+            OptionData(OptionType.INTEGER, "min_length", "AI審査対象とする最小文字数（1〜10、デフォルト2＝1文字以下のみ無視）", false)
+                .setRequiredRange(1, 10),
+        )
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        guild!!
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val wordOpt = event.optString("word")?.trim()?.takeIf { it.isNotEmpty() }
+        val newWordOpt = event.optString("new_word")?.trim()?.takeIf { it.isNotEmpty() }
+        val minLengthOpt = event.getOption("min_length")?.asInt
+        val action = event.optString("action")?.trim()?.lowercase()
+            ?: if (minLengthOpt != null && wordOpt == null) "min_length" else "list"
+
+        when (action) {
+            "list" -> {
+                val cfg = watchConfigService.getPrefilterConfig(guild.id)
+                replyEph(event, "🔍 AIプリフィルタ設定", formatPrefilter(cfg), Color(0x36, 0xB8, 0xFA))
+            }
+
+            "add" -> {
+                if (wordOpt == null) {
+                    replyEph(event, "入力エラー", "`word` に追加したい無視ワードを指定してください（カンマ区切りで複数可）。", Color.RED)
+                    return
+                }
+                val toAdd = splitWords(wordOpt)
+                if (toAdd.isEmpty()) {
+                    replyEph(event, "入力エラー", "有効なワードを指定してください。", Color.RED)
+                    return
+                }
+                val updated = watchConfigService.updatePrefilterConfig(guild.id) { cur ->
+                    val existingKeys = cur.ignoreWords.map { it.lowercase() }.toMutableSet()
+                    val merged = cur.ignoreWords.toMutableList()
+                    toAdd.forEach { w ->
+                        if (existingKeys.add(w.lowercase())) {
+                            merged += w
+                        }
+                    }
+                    cur.copy(ignoreWords = merged)
+                }
+                replyEph(
+                    event,
+                    "✅ プリフィルタ無視ワードを追加しました",
+                    "追加: ${toAdd.joinToString(", ") { "`$it`" }}\n\n${formatPrefilter(updated)}",
+                    Color(0x2E, 0xCC, 0x71),
+                )
+            }
+
+            "remove" -> {
+                if (wordOpt == null) {
+                    replyEph(event, "入力エラー", "`word` に削除したい無視ワードを指定してください（カンマ区切りで複数可）。", Color.RED)
+                    return
+                }
+                val toRemoveKeys = splitWords(wordOpt).map { it.lowercase() }.toSet()
+                val before = watchConfigService.getPrefilterConfig(guild.id)
+                val removed = before.ignoreWords.filter { it.lowercase() in toRemoveKeys }
+                if (removed.isEmpty()) {
+                    replyEph(event, "該当なし", "指定されたワードは現在の無視ワード一覧に含まれていません。", Color.ORANGE)
+                    return
+                }
+                val updated = watchConfigService.updatePrefilterConfig(guild.id) { cur ->
+                    cur.copy(ignoreWords = cur.ignoreWords.filterNot { it.lowercase() in toRemoveKeys })
+                }
+                replyEph(
+                    event,
+                    "🗑️ プリフィルタ無視ワードを削除しました",
+                    "削除: ${removed.joinToString(", ") { "`$it`" }}\n\n${formatPrefilter(updated)}",
+                    Color(0x2E, 0xCC, 0x71),
+                )
+            }
+
+            "edit" -> {
+                if (wordOpt == null || newWordOpt == null) {
+                    replyEph(event, "入力エラー", "変更時は `word`（変更前）と `new_word`（変更後）の両方を指定してください。", Color.RED)
+                    return
+                }
+                val before = watchConfigService.getPrefilterConfig(guild.id)
+                val idx = before.ignoreWords.indexOfFirst { it.equals(wordOpt, ignoreCase = true) }
+                if (idx < 0) {
+                    replyEph(event, "該当なし", "変更前のワード `$wordOpt` が現在の無視ワード一覧に見つかりません。", Color.ORANGE)
+                    return
+                }
+                val updated = watchConfigService.updatePrefilterConfig(guild.id) { cur ->
+                    val list = cur.ignoreWords.toMutableList()
+                    val pos = list.indexOfFirst { it.equals(wordOpt, ignoreCase = true) }
+                    if (pos >= 0) {
+                        list[pos] = newWordOpt.take(40)
+                    }
+                    cur.copy(ignoreWords = list.distinctBy { it.lowercase() })
+                }
+                replyEph(
+                    event,
+                    "✏️ プリフィルタ無視ワードを変更しました",
+                    "`$wordOpt` → `$newWordOpt`\n\n${formatPrefilter(updated)}",
+                    Color(0x2E, 0xCC, 0x71),
+                )
+            }
+
+            "min_length" -> {
+                if (minLengthOpt == null) {
+                    replyEph(event, "入力エラー", "`min_length`（1〜10）を指定してください。", Color.RED)
+                    return
+                }
+                val updated = watchConfigService.updatePrefilterConfig(guild.id) { cur ->
+                    cur.copy(minLength = minLengthOpt)
+                }
+                replyEph(
+                    event,
+                    "✅ プリフィルタ最小文字数を更新しました",
+                    formatPrefilter(updated),
+                    Color(0x2E, 0xCC, 0x71),
+                )
+            }
+
+            "reset" -> {
+                val defaults = watchConfigService.resetPrefilterConfig(guild.id)
+                replyEph(
+                    event,
+                    "♻️ プリフィルタ設定をデフォルトへ戻しました",
+                    formatPrefilter(defaults),
+                    Color(0x2E, 0xCC, 0x71),
+                )
+            }
+
+            else -> replyEph(event, "入力エラー", "不明な操作 `$action` です。", Color.RED)
+        }
+    }
+
+    private fun splitWords(raw: String): List<String> =
+        raw.split(",", "、", "\n")
+            .map { it.trim().take(40) }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+
+    private fun formatPrefilter(cfg: jp.simplespace.db.WatchPrefilterConfig): String {
+        val minDesc = if (cfg.minLength <= 1) "1文字以上すべて審査（文字数スキップなし）" else "${cfg.minLength}文字未満（${cfg.minLength - 1}文字以下）をスキップ"
+        val wordsLine = if (cfg.ignoreWords.isEmpty()) {
+            "なし"
+        } else {
+            cfg.ignoreWords.joinToString(", ") { "`$it`" }
+        }
+        return buildString {
+            append("- **最小文字数**: **${cfg.minLength}文字**（$minDesc）\n")
+            append("- **記号のみ発言**: 自動スキップ\n")
+            append("- **無視ワード（${cfg.ignoreWords.size}件）**:\n$wordsLine")
+        }
     }
 }
 

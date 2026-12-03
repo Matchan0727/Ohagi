@@ -239,6 +239,9 @@ Discord のサーバー設定 → **ロール** で以下を確認します。
 - **公開メッセージごとのメンション設定（`/watch config mention`）**:
   - Watch システムが公開投稿する全11種のメッセージ（投票開始・違反報告投票開始・処刑宣告・BAN執行完了・再参加復元・チケット提案/発行/行使・異議審査返信・ステータスカード新規投稿など）ごとに、`@everyone`・`@here`・`@ロール`・`@ユーザー`・自由記述メンションを個別または一括（`ALL`）で設定できます。
   - 例: `/watch config mention message_type:report_vote_start preset:@here role:@モデレーター`（確認は引数なしで `/watch config mention`、解除は `preset:NONE`）
+- **AIプリフィルタ設定（`/watch config prefilter`）**:
+  - デフォルトでは「空白・記号のみ・1文字のみ（`min_length: 2`）・`草`/`www`/`了解` 等の無害な相槌」だけをスキップし、`うゆ` や `きも` など2文字の語句も AI 審査へ通します。
+  - `/watch config prefilter` の `action`（`list` / `add` / `remove` / `edit` / `min_length` / `reset`）で、無視ワードの追加・削除・変更や最小文字数の調整が可能です。
 
 ### 5.3 BAN 執行〜BAN 解除＆再招待〜ロール復元
 1. **100%到達 / 投票可決 / チケット行使** により遺言フェーズへ入ると、専用チャンネルで対象メンバーにメンションが飛びます。

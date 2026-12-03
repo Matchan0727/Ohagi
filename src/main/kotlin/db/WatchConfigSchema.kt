@@ -88,6 +88,24 @@ data class WatchTarget(
 )
 
 @Serializable
+data class WatchPrefilterConfig(
+    val guildId: String,
+    val minLength: Int = DEFAULT_MIN_LENGTH,
+    val ignoreWords: List<String> = DEFAULT_IGNORE_WORDS,
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val DEFAULT_MIN_LENGTH = 2
+        val DEFAULT_IGNORE_WORDS = listOf(
+            "草", "w", "ww", "www", "ok", "おk", "おけ",
+            "了解", "りょ", "はい", "うん", "わかる", "なるほど",
+            "ありがとう", "あざす", "おつ", "おつかれ", "おやすみ",
+            "おはよ", "おはよう", "ただいま", "おかえり",
+        )
+    }
+}
+
+@Serializable
 data class WatchTargetReportConfig(
     val targetId: Long,
     val guildId: String,
@@ -143,6 +161,7 @@ class WatchConfigService(private val database: Database) {
     private val json = Json { ignoreUnknownKeys = true }
     private val hiddenTargetCache = java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
     private val messageMentionCache = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, String>()
+    private val prefilterCache = java.util.concurrent.ConcurrentHashMap<String, WatchPrefilterConfig>()
 
     object WatchGuildConfigs : Table("watch_guild_configs") {
         val guildId = varchar("guild_id", 64)
@@ -237,6 +256,15 @@ class WatchConfigService(private val database: Database) {
         override val primaryKey = PrimaryKey(guildId, messageType)
     }
 
+    object WatchPrefilterConfigs : Table("watch_prefilter_configs") {
+        val guildId = varchar("guild_id", 64)
+        val minLength = integer("min_length").default(WatchPrefilterConfig.DEFAULT_MIN_LENGTH)
+        val ignoreWordsJson = text("ignore_words_json")
+        val updatedAt = long("updated_at")
+
+        override val primaryKey = PrimaryKey(guildId)
+    }
+
     init {
         transaction(database) {
             SchemaUtils.create(
@@ -246,6 +274,7 @@ class WatchConfigService(private val database: Database) {
                 WatchTargetReportConfigs,
                 WatchTargetModes,
                 WatchMessageMentions,
+                WatchPrefilterConfigs,
             )
         }
     }
@@ -683,6 +712,72 @@ class WatchConfigService(private val database: Database) {
                 type to text
             }
             .toMap()
+    }
+
+    fun getPrefilterConfig(guildId: String): WatchPrefilterConfig {
+        return prefilterCache.computeIfAbsent(guildId) {
+            transaction(database) {
+                WatchPrefilterConfigs.selectAll()
+                    .where { WatchPrefilterConfigs.guildId eq guildId }
+                    .singleOrNull()
+                    ?.let { row ->
+                        val words = runCatching {
+                            json.decodeFromString<List<String>>(row[WatchPrefilterConfigs.ignoreWordsJson])
+                        }.getOrDefault(WatchPrefilterConfig.DEFAULT_IGNORE_WORDS)
+                        WatchPrefilterConfig(
+                            guildId = row[WatchPrefilterConfigs.guildId],
+                            minLength = row[WatchPrefilterConfigs.minLength].coerceIn(1, 10),
+                            ignoreWords = words,
+                            updatedAt = row[WatchPrefilterConfigs.updatedAt],
+                        )
+                    }
+                    ?: WatchPrefilterConfig(guildId = guildId)
+            }
+        }
+    }
+
+    fun updatePrefilterConfig(
+        guildId: String,
+        updater: (WatchPrefilterConfig) -> WatchPrefilterConfig,
+    ): WatchPrefilterConfig {
+        val current = getPrefilterConfig(guildId)
+        val now = System.currentTimeMillis()
+        val updated = updater(current).copy(
+            guildId = guildId,
+            minLength = updater(current).minLength.coerceIn(1, 10),
+            updatedAt = now,
+        )
+        val wordsJson = json.encodeToString(updated.ignoreWords)
+        transaction(database) {
+            val exists = !WatchPrefilterConfigs.selectAll()
+                .where { WatchPrefilterConfigs.guildId eq guildId }
+                .empty()
+            if (exists) {
+                WatchPrefilterConfigs.update({ WatchPrefilterConfigs.guildId eq guildId }) {
+                    it[WatchPrefilterConfigs.minLength] = updated.minLength
+                    it[WatchPrefilterConfigs.ignoreWordsJson] = wordsJson
+                    it[WatchPrefilterConfigs.updatedAt] = now
+                }
+            } else {
+                WatchPrefilterConfigs.insert {
+                    it[WatchPrefilterConfigs.guildId] = guildId
+                    it[WatchPrefilterConfigs.minLength] = updated.minLength
+                    it[WatchPrefilterConfigs.ignoreWordsJson] = wordsJson
+                    it[WatchPrefilterConfigs.updatedAt] = now
+                }
+            }
+        }
+        prefilterCache[guildId] = updated
+        return updated
+    }
+
+    fun resetPrefilterConfig(guildId: String): WatchPrefilterConfig {
+        transaction(database) {
+            WatchPrefilterConfigs.deleteWhere { WatchPrefilterConfigs.guildId eq guildId }
+        }
+        val defaults = WatchPrefilterConfig(guildId = guildId)
+        prefilterCache[guildId] = defaults
+        return defaults
     }
 
     private fun ResultRow.toTargetReportConfig(): WatchTargetReportConfig = WatchTargetReportConfig(
