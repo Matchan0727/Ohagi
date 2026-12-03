@@ -117,6 +117,10 @@ private class WatchTargetAddSub : SlashCommand() {
             replyEph(event, "エラー", "Botは監視対象にできません。", Color.RED)
             return
         }
+        if (WatchPermissions.isSelfProtectionBlocked(event.user.id, targetUser.id)) {
+            replyEph(event, "操作できません", "自分自身を監視対象として登録・変更することはできません。", Color.RED)
+            return
+        }
         val dedicatedChannel = event.getOption("channel")?.asChannel
         val note = event.optString("note")?.trim()?.takeIf { it.isNotEmpty() }
         val hidden = event.getOption("hidden")?.asBoolean ?: false
@@ -180,7 +184,12 @@ private class WatchTargetRemoveSub : SlashCommand() {
 
         val targetUser = event.getOption("user")?.asUser ?: return
         if (WatchPermissions.isSelfProtectionBlocked(event.user.id, targetUser.id)) {
-            replyEph(event, "操作できません", "監視対象者本人は自分を監視対象から解除できません。", Color.RED)
+            val existing = watchConfigService.getTarget(guild.id, targetUser.id, activeOnly = true)
+            if (existing != null && watchConfigService.isHiddenTarget(existing.id)) {
+                replyEph(event, "対象が見つかりません", "<@${targetUser.id}> は現在監視対象ではありません。", Color.RED)
+            } else {
+                replyEph(event, "操作できません", "自分自身を監視対象から解除することはできません。", Color.RED)
+            }
             return
         }
 
@@ -210,7 +219,16 @@ private class WatchTargetListSub : SlashCommand() {
         val guild = event.guild
         if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
         guild!!
-        val targets = watchConfigService.listTargets(guild.id, activeOnly = true)
+        val isAdmin = event.member != null && WatchPermissions.isGuildWatchAdmin(guild, event.member!!)
+        val targets = watchConfigService.listTargets(guild.id, activeOnly = true).filter { t ->
+            val isHidden = watchConfigService.isHiddenTarget(t.id)
+            if (!isHidden) {
+                true
+            } else {
+                // 隠れ監視対象は管理者のみ閲覧可、かつ本人自身の一覧には絶対に出さない
+                isAdmin && !WatchPermissions.isSelfProtectionBlocked(event.user.id, t.userId)
+            }
+        }
         val config = watchConfigService.getOrCreateConfig(guild.id)
         val desc = if (targets.isEmpty()) {
             "現在登録されている監視対象メンバーはいません。"
@@ -264,7 +282,13 @@ private class WatchTargetStatusSub : SlashCommand() {
             return
         }
         if (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
-            replyEph(event, "操作できません", "監視対象者本人は自分の隠れ監視ステータスを確認できません。", Color.RED)
+            val isHidden = watchConfigService.isHiddenTarget(target.id)
+            val msg = if (isHidden) {
+                "<@$userId> (`$userId`) は監視対象に登録されていません。"
+            } else {
+                "監視対象者本人は自分のステータスカードを確認できません。"
+            }
+            replyEph(event, if (isHidden) "エラー" else "操作できません", msg, Color.RED)
             return
         }
         val cycle = target.currentCycleId?.let { watchCycleService.getCycleById(it) }
@@ -309,7 +333,7 @@ private class WatchTargetReportConfigSub : SlashCommand() {
 
         val targetUser = event.getOption("user")?.asUser ?: return
         val target = watchConfigService.getTarget(guild.id, targetUser.id, activeOnly = false)
-        if (target == null) {
+        if (target == null || (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId) && watchConfigService.isHiddenTarget(target.id))) {
             replyEph(event, "エラー", "<@${targetUser.id}> は監視対象に登録されていません。", Color.RED)
             return
         }
@@ -1002,14 +1026,17 @@ private class WatchScoreAdjustSub : SlashCommand() {
         val delta = event.getOption("delta")?.asDouble ?: return
         val reason = event.optString("reason")?.trim()?.takeIf { it.isNotEmpty() } ?: "手動調整"
 
-        if (delta < 0.0 && WatchPermissions.isSelfProtectionBlocked(event.user.id, targetUser.id)) {
-            replyEph(event, "操作できません", "監視対象者本人は自分の違反度を減らすことはできません。", Color.RED)
-            return
-        }
-
         val target = watchConfigService.getTarget(guild.id, targetUser.id, activeOnly = true)
         if (target == null) {
             replyEph(event, "対象外", "<@${targetUser.id}> は現在の監視対象に登録されていません。", Color.RED)
+            return
+        }
+        if (WatchPermissions.isSelfProtectionBlocked(event.user.id, targetUser.id)) {
+            if (watchConfigService.isHiddenTarget(target.id)) {
+                replyEph(event, "対象外", "<@${targetUser.id}> は現在の監視対象に登録されていません。", Color.RED)
+            } else {
+                replyEph(event, "操作できません", "自分自身の違反度は操作できません。", Color.RED)
+            }
             return
         }
 
@@ -1081,12 +1108,12 @@ private class WatchAiRuleAddSub : SlashCommand() {
         val weight = AiWeightHint.fromString(event.optString("weight"))
         val user = event.getOption("user")?.asUser
         val target = user?.let { watchConfigService.getTarget(guild.id, it.id, activeOnly = false) }
-        if (user != null && target == null) {
+        if (user != null && (target == null || (WatchPermissions.isSelfProtectionBlocked(event.user.id, user.id) && watchConfigService.isHiddenTarget(target.id)))) {
             replyEph(event, "対象外", "<@${user.id}> は監視対象として登録されていません。", Color.RED)
             return
         }
-        if (ruleType == AiRuleType.ALLOW && user != null && WatchPermissions.isSelfProtectionBlocked(event.user.id, user.id)) {
-            replyEph(event, "操作できません", "監視対象者本人は自分用の許容ルールを追加できません。", Color.RED)
+        if (user != null && WatchPermissions.isSelfProtectionBlocked(event.user.id, user.id)) {
+            replyEph(event, "操作できません", "自分自身専用のルールは追加できません。", Color.RED)
             return
         }
 
@@ -1193,7 +1220,11 @@ private class WatchAiRuleListSub : SlashCommand() {
         val guild = event.guild
         if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
         guild!!
-        val rules = watchAiService.listRulesByGuild(guild.id)
+        val rules = watchAiService.listRulesByGuild(guild.id).filter { r ->
+            val tid = r.targetId ?: return@filter true
+            val t = watchConfigService.getTargetById(tid) ?: return@filter true
+            !(watchConfigService.isHiddenTarget(t.id) && WatchPermissions.isSelfProtectionBlocked(event.user.id, t.userId))
+        }
         val canEdit = event.member != null && WatchPermissions.isGuildWatchAdmin(guild, event.member!!)
         val container = WatchAiRuleUi.buildRuleListContainer(rules, canEdit)
         event.replyComponents(container)
@@ -1238,7 +1269,11 @@ private class WatchAiRuleEditSub : SlashCommand() {
 
         val target = existing.targetId?.let { watchConfigService.getTargetById(it) }
         if (target != null && WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
-            replyEph(event, "操作できません", "監視対象者本人は自分専用のルールを編集できません。", Color.RED)
+            if (watchConfigService.isHiddenTarget(target.id)) {
+                replyEph(event, "エラー", "AI判定ルール `#${ruleId}` が見つかりません。", Color.RED)
+            } else {
+                replyEph(event, "操作できません", "監視対象者本人は自分専用のルールを編集できません。", Color.RED)
+            }
             return
         }
 
@@ -1295,6 +1330,20 @@ private class WatchAiRuleRemoveSub : SlashCommand() {
         if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
 
         val ruleId = event.getOption("rule_id")?.asLong ?: return
+        val existing = watchAiService.getRuleById(guild.id, ruleId)
+        if (existing == null) {
+            replyEph(event, "エラー", "AI判定ルール `#${ruleId}` が見つかりません。", Color.RED)
+            return
+        }
+        val target = existing.targetId?.let { watchConfigService.getTargetById(it) }
+        if (target != null && WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
+            if (watchConfigService.isHiddenTarget(target.id)) {
+                replyEph(event, "エラー", "AI判定ルール `#${ruleId}` が見つかりません。", Color.RED)
+            } else {
+                replyEph(event, "操作できません", "監視対象者本人は自分専用のルールを削除できません。", Color.RED)
+            }
+            return
+        }
         val removed = watchAiService.removeRule(guild.id, ruleId)
         if (removed) {
             replyEph(event, "ルールを削除しました", "AI判定ルール `#${ruleId}` を削除しました。", Color.ORANGE)
@@ -1377,7 +1426,7 @@ private class WatchAiFeedbackSub : SlashCommand() {
                     hook.editOriginalComponents(
                         simpleTitleAndDescriptionContainer(
                             "操作できません",
-                            "監視対象者本人は自分の判定に対してフィードバックを登録できません。",
+                            "自分自身に関する判定に対してフィードバックを登録することはできません。",
                             Color.RED,
                         )
                     ).useComponentsV2().queue()
@@ -1667,13 +1716,14 @@ private class WatchRefreshSub : SlashCommand() {
         val optUser = event.getOption("user")?.asUser
         val targets = if (optUser != null) {
             val t = watchConfigService.getTarget(guild.id, optUser.id, activeOnly = true)
-            if (t == null) {
+            if (t == null || (watchConfigService.isHiddenTarget(t.id) && WatchPermissions.isSelfProtectionBlocked(event.user.id, t.userId))) {
                 replyEph(event, "対象外", "<@${optUser.id}> は現在の監視対象に登録されていません。", Color.RED)
                 return
             }
             listOf(t)
         } else {
             watchConfigService.listTargets(guild.id, activeOnly = true)
+                .filterNot { watchConfigService.isHiddenTarget(it.id) }
         }
 
         if (targets.isEmpty()) {
@@ -1727,8 +1777,12 @@ private class WatchRoleCounterSetSub : SlashCommand() {
         val targetUser = event.getOption("user")?.asUser ?: return
         val role = event.getOption("role")?.asRole ?: return
         val target = watchConfigService.getTarget(guild.id, targetUser.id, activeOnly = false)
-        if (target == null) {
+        if (target == null || (watchConfigService.isHiddenTarget(target.id) && WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId))) {
             replyEph(event, "対象外", "<@${targetUser.id}> は監視対象として登録されていません。先に `/watch target add` を実行してください。", Color.RED)
+            return
+        }
+        if (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
+            replyEph(event, "操作できません", "自分自身のロール名自動更新設定は変更できません。", Color.RED)
             return
         }
 
@@ -1802,11 +1856,14 @@ private class WatchRoleCounterListSub : SlashCommand() {
         if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
         guild!!
         val optUser = event.getOption("user")?.asUser
-        val counters = if (optUser != null) {
+        val counters = (if (optUser != null) {
             val target = watchConfigService.getTarget(guild.id, optUser.id, activeOnly = false)
             if (target == null) emptyList() else watchConfigService.listRoleCountersByTarget(target.id)
         } else {
             watchConfigService.listRoleCountersByGuild(guild.id)
+        }).filter { c ->
+            val t = watchConfigService.getTargetById(c.targetId) ?: return@filter true
+            !(watchConfigService.isHiddenTarget(t.id) && WatchPermissions.isSelfProtectionBlocked(event.user.id, t.userId))
         }
 
         val desc = if (counters.isEmpty()) {
@@ -1846,8 +1903,12 @@ private class WatchRoleCounterRemoveSub : SlashCommand() {
         val targetUser = event.getOption("user")?.asUser ?: return
         val role = event.getOption("role")?.asRole ?: return
         val target = watchConfigService.getTarget(guild.id, targetUser.id, activeOnly = false)
-        if (target == null) {
+        if (target == null || (watchConfigService.isHiddenTarget(target.id) && WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId))) {
             replyEph(event, "エラー", "<@${targetUser.id}> の監視データが見つかりません。", Color.RED)
+            return
+        }
+        if (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
+            replyEph(event, "操作できません", "自分自身のロール名自動更新設定は解除できません。", Color.RED)
             return
         }
         val removed = watchConfigService.removeRoleCounter(target.id, role.id)

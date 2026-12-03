@@ -20,13 +20,16 @@ object WatchPermissions {
     fun isFeatureEnabled(guildId: String): Boolean =
         guildFeatureService.isEnabled(guildId, FeatureKey.WATCH_SYSTEM)
 
-    fun isActiveWatchedTarget(guildId: String, userId: String): Boolean =
-        watchConfigService.getTarget(guildId, userId, activeOnly = true) != null
+    fun isActiveNonHiddenWatchedTarget(guildId: String, userId: String): Boolean {
+        val target = watchConfigService.getTarget(guildId, userId, activeOnly = true) ?: return false
+        return !watchConfigService.isHiddenTarget(target.id)
+    }
 
     fun isGuildWatchAdmin(guild: Guild, member: Member): Boolean {
         if (isBotOwner(member.id)) return true
-        // 監視対象ユーザーはサーバー管理権限や管理者ロールを持っていてもWatch管理操作不可
-        if (isActiveWatchedTarget(guild.id, member.id)) return false
+        // 通常の監視対象ユーザーはサーバー管理権限や管理者ロールを持っていてもWatch管理操作不可
+        // （隠れ監視対象は他者・一般設定へのコマンド利用を許可し、自分自身に関する操作のみ自己保護でブロックする）
+        if (isActiveNonHiddenWatchedTarget(guild.id, member.id)) return false
         if (member.hasPermission(Permission.ADMINISTRATOR) || member.hasPermission(Permission.BAN_MEMBERS)) {
             return true
         }

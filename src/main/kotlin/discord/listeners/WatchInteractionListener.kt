@@ -443,7 +443,11 @@ class WatchInteractionListener : ListenerAdapter() {
             event.focusedOption.name == "rule_id"
         ) {
             val typed = event.focusedOption.value.lowercase()
-            val rules = watchAiService.listRulesByGuild(guild.id)
+            val rules = watchAiService.listRulesByGuild(guild.id).filter { r ->
+                val tid = r.targetId ?: return@filter true
+                val t = watchConfigService.getTargetById(tid) ?: return@filter true
+                !(watchConfigService.isHiddenTarget(t.id) && WatchPermissions.isSelfProtectionBlocked(event.user.id, t.userId))
+            }
             val choices = rules.mapNotNull { r ->
                 val icon = if (r.ruleType == AiRuleType.VIOLATION) "🚫" else "✅"
                 val label = "#${r.id} $icon [${r.weightHint.displayName}] ${r.description.replace("\n", " ")}"
