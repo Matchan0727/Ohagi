@@ -105,6 +105,9 @@ data class GeminiClientSettings(
             val chatMaxTokens = taskProp("chat", "max_output_tokens", "AI_CHAT_MAX_OUTPUT_TOKENS")
                 ?.toIntOrNull()?.coerceIn(256, 8192)
 
+            val liveModel = taskProp("live", "model", "AI_LIVE_MODEL")
+            val liveThinking = taskProp("live", "thinking_level", "AI_LIVE_THINKING_LEVEL")?.uppercase()
+
             val overrides = mapOf(
                 AiTaskType.MODERATION to GeminiTaskOverrideSettings(
                     model = modModel,
@@ -125,6 +128,11 @@ data class GeminiClientSettings(
                     model = chatModel,
                     thinkingLevel = chatThinking,
                     maxOutputTokens = chatMaxTokens,
+                ),
+                AiTaskType.LIVE_CHAT to GeminiTaskOverrideSettings(
+                    model = liveModel,
+                    thinkingLevel = liveThinking,
+                    maxOutputTokens = null,
                 ),
             )
 
@@ -216,13 +224,18 @@ class GeminiModerationClient(
         overrideThinkingLevel: String?,
     ): AiTaskRuntimeConfig {
         val taskOverride = settings.taskOverrides[task]
+        val defaultModelForTask = if (task == AiTaskType.LIVE_CHAT) {
+            LiveVoiceChatManager.DEFAULT_LIVE_MODEL
+        } else {
+            settings.model.ifBlank { GeminiClientSettings.DEFAULT_MODEL }
+        }
         val resolvedModel = overrideModel?.trim()?.takeIf { it.isNotEmpty() }
             ?: taskOverride?.model?.trim()?.takeIf { it.isNotEmpty() }
-            ?: settings.model.ifBlank { GeminiClientSettings.DEFAULT_MODEL }
+            ?: defaultModelForTask
 
         val resolvedThinking = overrideThinkingLevel?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
             ?: taskOverride?.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
-            ?: settings.defaultThinkingLevel?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
+            ?: (if (task == AiTaskType.LIVE_CHAT) null else settings.defaultThinkingLevel?.trim()?.takeIf { it.isNotEmpty() }?.uppercase())
             ?: task.defaultThinkingLevel
 
         val resolvedMaxTokens = taskOverride?.maxOutputTokens ?: task.defaultMaxOutputTokens

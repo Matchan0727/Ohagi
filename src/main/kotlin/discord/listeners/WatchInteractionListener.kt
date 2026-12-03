@@ -389,6 +389,19 @@ class WatchInteractionListener : ListenerAdapter() {
 
     override fun onCommandAutoCompleteInteraction(event: CommandAutoCompleteInteractionEvent) {
         val guild = event.guild ?: return
+
+        if (event.name == "live" && event.subcommandName == "config" && event.focusedOption.name == "model") {
+            val typed = event.focusedOption.value.lowercase()
+            val candidates = listOf("default" to "default (既定値 gemini-4-live / 環境変数へ戻す)") +
+                jp.simplespace.ai.LiveVoiceChatManager.RECOMMENDED_LIVE_MODELS.map { it to it }
+            val choices = candidates
+                .filter { (value, label) -> typed.isBlank() || value.lowercase().contains(typed) || label.lowercase().contains(typed) }
+                .take(25)
+                .map { (value, label) -> Command.Choice(label.take(100), value) }
+            event.replyChoices(choices).queue()
+            return
+        }
+
         if (!WatchPermissions.isFeatureEnabled(guild.id)) return
 
         if (event.name == "watch" && event.subcommandGroup == "target" && event.subcommandName == "status" && event.focusedOption.name == "user") {

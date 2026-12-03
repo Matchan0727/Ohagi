@@ -36,6 +36,11 @@ enum class FeatureKey(
         key = "ai_chat",
         displayName = "AI通常チャット（メンション・返信）",
         description = "Botへのメンション・返信でAIと通常の会話を行う機能",
+    ),
+    VC_LIVE_CHAT(
+        key = "vc_live_chat",
+        displayName = "VCリアルタイムAI会話 (/live)",
+        description = "Gemini 4 Liveを使ったVC上でのリアルタイム音声会話機能",
     );
 
     companion object {

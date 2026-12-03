@@ -6,6 +6,7 @@ import jp.simplespace.db.AiTaskType
 import jp.simplespace.db.WatchCycleStatus
 import jp.simplespace.db.WatchVcConfig
 import jp.simplespace.discord.OhagiBot
+import jp.simplespace.discord.voice.CompositeAudioReceiveHandler
 import jp.simplespace.watchAiService
 import jp.simplespace.watchConfigService
 import jp.simplespace.watchCycleService
@@ -92,13 +93,13 @@ object WatchVoiceMonitor {
 
         val existing = sessions[guild.id]
         if (existing != null) {
-            guild.audioManager.receivingHandler = existing
+            CompositeAudioReceiveHandler.register(guild, "watch_vc_monitor", existing)
             return
         }
 
         val session = GuildVoiceSession(guild.id)
         sessions[guild.id] = session
-        guild.audioManager.receivingHandler = session
+        CompositeAudioReceiveHandler.register(guild, "watch_vc_monitor", session)
         session.startTicker()
         OhagiBot.logger.info(
             "VC音声監視を開始しました: guild={}, vc={}, minSpeechMs={}, rmsThreshold={}",
@@ -150,10 +151,8 @@ object WatchVoiceMonitor {
         val session = sessions.remove(guildId)
         session?.stop()
         val guild = runCatching { OhagiBot.jda.getGuildById(guildId) }.getOrNull()
+        CompositeAudioReceiveHandler.unregister(guild, guildId, "watch_vc_monitor")
         if (guild != null) {
-            if (guild.audioManager.receivingHandler === session) {
-                guild.audioManager.receivingHandler = null
-            }
             if (closeIfAutoJoined && autoJoinedGuilds.remove(guildId)) {
                 guild.audioManager.closeAudioConnection()
             }

@@ -1,6 +1,7 @@
 package jp.simplespace.discord.listeners
 
 import jp.simplespace.ai.AiChatService
+import jp.simplespace.ai.LiveVoiceChatManager
 import jp.simplespace.discord.OhagiBot
 import jp.simplespace.watch.MessageBatchBuffer
 import jp.simplespace.watch.PendingBanManager
@@ -65,6 +66,7 @@ class WatchEventListener(
         OhagiBot.scope.launch {
             try {
                 WatchVoiceMonitor.onGuildVoiceUpdate(event)
+                LiveVoiceChatManager.onGuildVoiceUpdate(event)
             } catch (e: Exception) {
                 OhagiBot.logger.error("VC状態更新処理中にエラー: guild={}", event.guild.id, e)
             }

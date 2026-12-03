@@ -22,6 +22,7 @@ import jp.simplespace.ai.GeminiModerationClient
 import jp.simplespace.discord.commands.HelpCommand
 import jp.simplespace.discord.commands.audio.ByeCommand
 import jp.simplespace.discord.commands.audio.JoinCommand
+import jp.simplespace.discord.commands.audio.LiveVoiceCommand
 import jp.simplespace.discord.commands.audio.RvcCommand
 import jp.simplespace.discord.commands.audio.SetSpeakerCommand
 import jp.simplespace.discord.commands.watch.ExternalReportContextMenu
@@ -149,6 +150,7 @@ object OhagiBot {
                 CalendarCommand(),
                 JoinCommand(),
                 ByeCommand(),
+                LiveVoiceCommand(),
                 SetSpeakerCommand(),
                 RvcCommand(rvcApiClient),
                 WatchCommand(),
