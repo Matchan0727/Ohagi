@@ -142,7 +142,12 @@ private class LiveLeaveSub : SlashCommand() {
         }
         event.deferReply(false).queue { hook ->
             OhagiBot.scope.launch {
-                val snap = LiveVoiceChatManager.stopSession(guild.id, reason = null, notify = false)
+                val snap = LiveVoiceChatManager.stopSession(
+                    guildId = guild.id,
+                    reason = null,
+                    notify = false,
+                    forceDisconnectVc = true,
+                )
                 if (snap == null) {
                     hook.editOriginalComponents(
                         simpleTitleAndDescriptionContainer("終了済み", "リアルタイムAI会話セッションはすでに終了しています。", Color.GRAY)

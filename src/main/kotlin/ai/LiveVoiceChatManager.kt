@@ -291,10 +291,11 @@ object LiveVoiceChatManager {
         guildId: String,
         reason: String? = null,
         notify: Boolean = false,
+        forceDisconnectVc: Boolean = false,
     ): LiveSessionSnapshot? {
         val session = sessions.remove(guildId) ?: return null
         val snap = session.snapshot()
-        session.shutdown()
+        session.shutdown(forceDisconnectVc = forceDisconnectVc)
         OhagiBot.logger.info(
             "Gemini Live VC会話セッションを終了しました: guild={}, reason={}, sentSec={}, recvSec={}, estUsd={}",
             guildId,
@@ -746,7 +747,7 @@ object LiveVoiceChatManager {
             }
         }
 
-        fun shutdown() {
+        fun shutdown(forceDisconnectVc: Boolean = false) {
             if (!closed.compareAndSet(false, true)) return
             watchdogJob?.cancel()
             watchdogJob = null
@@ -763,10 +764,13 @@ object LiveVoiceChatManager {
                 if (audioManager.sendingHandler === sendHandler) {
                     audioManager.sendingHandler = previousSendingHandler
                 }
-                // Live会話で参加したVCかつ、他の機能（TTS/Watch VC監視）が使っていなければ自動退出
+                // 明示的な /live leave 時は確実に切断。
+                // 自動終了時は Live が参加した VC であり、TTS や Watch 自動参加で維持中でなければ切断する。
                 val hasTts = OhagiAudioManager.getAudioManager(guildId) != null
-                val hasWatchVc = jp.simplespace.watch.WatchVoiceMonitor.isMonitoring(guildId)
-                if (joinedByLive && !hasTts && !hasWatchVc) {
+                val watchAutoJoined = jp.simplespace.watch.WatchVoiceMonitor.isAutoJoined(guildId)
+                val shouldDisconnect = forceDisconnectVc || (joinedByLive && !hasTts && !watchAutoJoined)
+                if (shouldDisconnect) {
+                    jp.simplespace.watch.WatchVoiceMonitor.detach(guildId)
                     runCatching { audioManager.closeAudioConnection() }
                 }
             }

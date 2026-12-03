@@ -52,6 +52,8 @@ object WatchVoiceMonitor {
 
     fun isMonitoring(guildId: String): Boolean = sessions.containsKey(guildId)
 
+    fun isAutoJoined(guildId: String): Boolean = guildId in autoJoinedGuilds
+
     fun getSessionStats(guildId: String): SessionStats? = sessions[guildId]?.snapshotStats()
 
     /**
