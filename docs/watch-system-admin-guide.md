@@ -242,6 +242,10 @@ Discord のサーバー設定 → **ロール** で以下を確認します。
 - **AIプリフィルタ設定（`/watch config prefilter`）**:
   - デフォルトでは「空白・記号のみ・1文字のみ（`min_length: 2`）・`草`/`www`/`了解` 等の無害な相槌」だけをスキップし、`うゆ` や `きも` など2文字の語句も AI 審査へ通します。
   - `/watch config prefilter` の `action`（`list` / `add` / `remove` / `edit` / `min_length` / `reset`）で、無視ワードの追加・削除・変更や最小文字数の調整が可能です。
+- **VC音声監視設定（`/watch config vc`）**:
+  - `/watch config vc enabled:true` で VC 内の監視対象ユーザーの発話を VAD 切り出し＋連続発話まとめ＋前後ミックス音声コンテキスト付き（他メンバー無音時は自動省略）で AI 審査します。
+  - `auto_join:true` にすると監視対象ユーザーが VC に入ったタイミングで自動参加し、対象者が全員退出すると自動切断します（`false` の場合は `/join` で参加中の VC を監視）。
+  - VC 監視専用のモデル・思考量は `/watch ai model task:VC_MODERATION` で個別設定できます。
 
 ### 5.3 BAN 執行〜BAN 解除＆再招待〜ロール復元
 1. **100%到達 / 投票可決 / チケット行使** により遺言フェーズへ入ると、専用チャンネルで対象メンバーにメンションが飛びます。

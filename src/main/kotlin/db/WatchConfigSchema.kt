@@ -88,6 +88,25 @@ data class WatchTarget(
 )
 
 @Serializable
+data class WatchVcConfig(
+    val guildId: String,
+    val enabled: Boolean = false,
+    val autoJoin: Boolean = false,
+    val minSpeechMs: Int = DEFAULT_MIN_SPEECH_MS,
+    val silenceFlushMs: Int = DEFAULT_SILENCE_FLUSH_MS,
+    val maxChunkSeconds: Int = DEFAULT_MAX_CHUNK_SECONDS,
+    val rmsThreshold: Double = DEFAULT_RMS_THRESHOLD,
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val DEFAULT_MIN_SPEECH_MS = 600
+        const val DEFAULT_SILENCE_FLUSH_MS = 3500
+        const val DEFAULT_MAX_CHUNK_SECONDS = 20
+        const val DEFAULT_RMS_THRESHOLD = 220.0
+    }
+}
+
+@Serializable
 data class WatchPrefilterConfig(
     val guildId: String,
     val minLength: Int = DEFAULT_MIN_LENGTH,
@@ -162,6 +181,7 @@ class WatchConfigService(private val database: Database) {
     private val hiddenTargetCache = java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
     private val messageMentionCache = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, String>()
     private val prefilterCache = java.util.concurrent.ConcurrentHashMap<String, WatchPrefilterConfig>()
+    private val vcConfigCache = java.util.concurrent.ConcurrentHashMap<String, WatchVcConfig>()
 
     object WatchGuildConfigs : Table("watch_guild_configs") {
         val guildId = varchar("guild_id", 64)
@@ -265,6 +285,19 @@ class WatchConfigService(private val database: Database) {
         override val primaryKey = PrimaryKey(guildId)
     }
 
+    object WatchVcConfigs : Table("watch_vc_configs") {
+        val guildId = varchar("guild_id", 64)
+        val enabled = bool("enabled").default(false)
+        val autoJoin = bool("auto_join").default(false)
+        val minSpeechMs = integer("min_speech_ms").default(WatchVcConfig.DEFAULT_MIN_SPEECH_MS)
+        val silenceFlushMs = integer("silence_flush_ms").default(WatchVcConfig.DEFAULT_SILENCE_FLUSH_MS)
+        val maxChunkSeconds = integer("max_chunk_seconds").default(WatchVcConfig.DEFAULT_MAX_CHUNK_SECONDS)
+        val rmsThreshold = double("rms_threshold").default(WatchVcConfig.DEFAULT_RMS_THRESHOLD)
+        val updatedAt = long("updated_at")
+
+        override val primaryKey = PrimaryKey(guildId)
+    }
+
     init {
         transaction(database) {
             SchemaUtils.create(
@@ -275,6 +308,7 @@ class WatchConfigService(private val database: Database) {
                 WatchTargetModes,
                 WatchMessageMentions,
                 WatchPrefilterConfigs,
+                WatchVcConfigs,
             )
         }
     }
@@ -778,6 +812,75 @@ class WatchConfigService(private val database: Database) {
         val defaults = WatchPrefilterConfig(guildId = guildId)
         prefilterCache[guildId] = defaults
         return defaults
+    }
+
+    fun getVcConfig(guildId: String): WatchVcConfig {
+        return vcConfigCache.computeIfAbsent(guildId) {
+            transaction(database) {
+                WatchVcConfigs.selectAll()
+                    .where { WatchVcConfigs.guildId eq guildId }
+                    .singleOrNull()
+                    ?.let { row ->
+                        WatchVcConfig(
+                            guildId = row[WatchVcConfigs.guildId],
+                            enabled = row[WatchVcConfigs.enabled],
+                            autoJoin = row[WatchVcConfigs.autoJoin],
+                            minSpeechMs = row[WatchVcConfigs.minSpeechMs].coerceIn(200, 3000),
+                            silenceFlushMs = row[WatchVcConfigs.silenceFlushMs].coerceIn(1500, 8000),
+                            maxChunkSeconds = row[WatchVcConfigs.maxChunkSeconds].coerceIn(8, 30),
+                            rmsThreshold = row[WatchVcConfigs.rmsThreshold].coerceIn(50.0, 2000.0),
+                            updatedAt = row[WatchVcConfigs.updatedAt],
+                        )
+                    }
+                    ?: WatchVcConfig(guildId = guildId)
+            }
+        }
+    }
+
+    fun updateVcConfig(
+        guildId: String,
+        updater: (WatchVcConfig) -> WatchVcConfig,
+    ): WatchVcConfig {
+        val current = getVcConfig(guildId)
+        val now = System.currentTimeMillis()
+        val next = updater(current)
+        val updated = next.copy(
+            guildId = guildId,
+            minSpeechMs = next.minSpeechMs.coerceIn(200, 3000),
+            silenceFlushMs = next.silenceFlushMs.coerceIn(1500, 8000),
+            maxChunkSeconds = next.maxChunkSeconds.coerceIn(8, 30),
+            rmsThreshold = next.rmsThreshold.coerceIn(50.0, 2000.0),
+            updatedAt = now,
+        )
+        transaction(database) {
+            val exists = !WatchVcConfigs.selectAll()
+                .where { WatchVcConfigs.guildId eq guildId }
+                .empty()
+            if (exists) {
+                WatchVcConfigs.update({ WatchVcConfigs.guildId eq guildId }) {
+                    it[WatchVcConfigs.enabled] = updated.enabled
+                    it[WatchVcConfigs.autoJoin] = updated.autoJoin
+                    it[WatchVcConfigs.minSpeechMs] = updated.minSpeechMs
+                    it[WatchVcConfigs.silenceFlushMs] = updated.silenceFlushMs
+                    it[WatchVcConfigs.maxChunkSeconds] = updated.maxChunkSeconds
+                    it[WatchVcConfigs.rmsThreshold] = updated.rmsThreshold
+                    it[WatchVcConfigs.updatedAt] = now
+                }
+            } else {
+                WatchVcConfigs.insert {
+                    it[WatchVcConfigs.guildId] = guildId
+                    it[WatchVcConfigs.enabled] = updated.enabled
+                    it[WatchVcConfigs.autoJoin] = updated.autoJoin
+                    it[WatchVcConfigs.minSpeechMs] = updated.minSpeechMs
+                    it[WatchVcConfigs.silenceFlushMs] = updated.silenceFlushMs
+                    it[WatchVcConfigs.maxChunkSeconds] = updated.maxChunkSeconds
+                    it[WatchVcConfigs.rmsThreshold] = updated.rmsThreshold
+                    it[WatchVcConfigs.updatedAt] = now
+                }
+            }
+        }
+        vcConfigCache[guildId] = updated
+        return updated
     }
 
     private fun ResultRow.toTargetReportConfig(): WatchTargetReportConfig = WatchTargetReportConfig(

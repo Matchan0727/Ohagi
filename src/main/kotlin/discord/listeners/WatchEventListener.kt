@@ -6,8 +6,10 @@ import jp.simplespace.watch.MessageBatchBuffer
 import jp.simplespace.watch.PendingBanManager
 import jp.simplespace.watch.RoleRestoreService
 import jp.simplespace.watch.WatchAppealService
+import jp.simplespace.watch.WatchVoiceMonitor
 import kotlinx.coroutines.launch
 import net.dv8tion.jda.api.events.guild.member.GuildMemberJoinEvent
+import net.dv8tion.jda.api.events.guild.voice.GuildVoiceUpdateEvent
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent
 import net.dv8tion.jda.api.events.user.UserTypingEvent
 import net.dv8tion.jda.api.hooks.ListenerAdapter
@@ -55,6 +57,16 @@ class WatchEventListener(
                 RoleRestoreService.handleMemberRejoin(event.guild, event.member)
             } catch (e: Exception) {
                 OhagiBot.logger.error("再参加時ロール復元処理中にエラー: guild={}, user={}", event.guild.id, event.member.id, e)
+            }
+        }
+    }
+
+    override fun onGuildVoiceUpdate(event: GuildVoiceUpdateEvent) {
+        OhagiBot.scope.launch {
+            try {
+                WatchVoiceMonitor.onGuildVoiceUpdate(event)
+            } catch (e: Exception) {
+                OhagiBot.logger.error("VC状態更新処理中にエラー: guild={}", event.guild.id, e)
             }
         }
     }

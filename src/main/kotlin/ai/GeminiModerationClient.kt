@@ -95,6 +95,11 @@ data class GeminiClientSettings(
                 ?: prop("appeal_max_output_tokens", "AI_APPEAL_MAX_OUTPUT_TOKENS"))
                 ?.toIntOrNull()?.coerceIn(256, 8192)
 
+            val vcModModel = taskProp("vc_moderation", "model", "AI_VC_MODERATION_MODEL")
+            val vcModThinking = taskProp("vc_moderation", "thinking_level", "AI_VC_MODERATION_THINKING_LEVEL")?.uppercase()
+            val vcModMaxTokens = taskProp("vc_moderation", "max_output_tokens", "AI_VC_MODERATION_MAX_OUTPUT_TOKENS")
+                ?.toIntOrNull()?.coerceIn(128, 8192)
+
             val chatModel = taskProp("chat", "model", "AI_CHAT_MODEL")
             val chatThinking = taskProp("chat", "thinking_level", "AI_CHAT_THINKING_LEVEL")?.uppercase()
             val chatMaxTokens = taskProp("chat", "max_output_tokens", "AI_CHAT_MAX_OUTPUT_TOKENS")
@@ -105,6 +110,11 @@ data class GeminiClientSettings(
                     model = modModel,
                     thinkingLevel = modThinking,
                     maxOutputTokens = modMaxTokens,
+                ),
+                AiTaskType.VC_MODERATION to GeminiTaskOverrideSettings(
+                    model = vcModModel,
+                    thinkingLevel = vcModThinking,
+                    maxOutputTokens = vcModMaxTokens,
                 ),
                 AiTaskType.APPEAL to GeminiTaskOverrideSettings(
                     model = appealModel,

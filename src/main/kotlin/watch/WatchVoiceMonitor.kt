@@ -1,0 +1,519 @@
+package jp.simplespace.watch
+
+import jp.simplespace.ai.ModerationAttachment
+import jp.simplespace.ai.ModerationEvaluationRequest
+import jp.simplespace.db.AiTaskType
+import jp.simplespace.db.WatchCycleStatus
+import jp.simplespace.db.WatchVcConfig
+import jp.simplespace.discord.OhagiBot
+import jp.simplespace.watchAiService
+import jp.simplespace.watchConfigService
+import jp.simplespace.watchCycleService
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import net.dv8tion.jda.api.audio.AudioReceiveHandler
+import net.dv8tion.jda.api.audio.CombinedAudio
+import net.dv8tion.jda.api.audio.UserAudio
+import net.dv8tion.jda.api.entities.Guild
+import net.dv8tion.jda.api.events.guild.voice.GuildVoiceUpdateEvent
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.sqrt
+
+/**
+ * VC内の監視対象ユーザーの発話をVADで自動切り出しし、
+ * 連続発話バッチ化＋前後ミックス音声コンテキスト（他メンバー無音時は省略）で
+ * Geminiマルチモーダル評価を行う本番VC監視マネージャ。
+ */
+object WatchVoiceMonitor {
+    private const val PRE_CONTEXT_MILLIS = 5_000L
+    private const val POST_CONTEXT_MILLIS = 2_000L
+    private const val RING_BUFFER_MAX_FRAMES = 1750 // 約35秒 (20ms/frame)
+    private const val TARGET_CACHE_REFRESH_MILLIS = 15_000L
+    private const val MAX_USER_PCM_BYTES = 192_000 * 32 // 約32秒上限 (48kHz stereo 16bit)
+
+    private val sessions = ConcurrentHashMap<String, GuildVoiceSession>()
+    private val autoJoinedGuilds = ConcurrentHashMap.newKeySet<String>()
+
+    fun isMonitoring(guildId: String): Boolean = sessions.containsKey(guildId)
+
+    /**
+     * VC監視が有効なサーバーでBotがVC接続中であれば受信ハンドラをアタッチする。
+     */
+    fun attachIfEnabled(guild: Guild) {
+        if (!WatchPermissions.isFeatureEnabled(guild.id)) return
+        val vcCfg = watchConfigService.getVcConfig(guild.id)
+        if (!vcCfg.enabled) return
+        if (!guild.audioManager.isConnected && guild.audioManager.connectedChannel == null) return
+
+        val existing = sessions[guild.id]
+        if (existing != null) {
+            guild.audioManager.receivingHandler = existing
+            return
+        }
+
+        val session = GuildVoiceSession(guild.id)
+        sessions[guild.id] = session
+        guild.audioManager.receivingHandler = session
+        session.startTicker()
+        OhagiBot.logger.info("VC音声監視を開始しました: guild={}", guild.id)
+    }
+
+    fun detach(guildId: String, closeIfAutoJoined: Boolean = false) {
+        val session = sessions.remove(guildId)
+        session?.stop()
+        val guild = runCatching { OhagiBot.jda.getGuildById(guildId) }.getOrNull()
+        if (guild != null) {
+            if (guild.audioManager.receivingHandler === session) {
+                guild.audioManager.receivingHandler = null
+            }
+            if (closeIfAutoJoined && autoJoinedGuilds.remove(guildId)) {
+                guild.audioManager.closeAudioConnection()
+            }
+        } else {
+            autoJoinedGuilds.remove(guildId)
+        }
+        if (session != null) {
+            OhagiBot.logger.info("VC音声監視を停止しました: guild={}", guildId)
+        }
+    }
+
+    fun onGuildVoiceUpdate(event: GuildVoiceUpdateEvent) {
+        val guild = event.guild
+        val selfId = event.jda.selfUser.id
+
+        // Bot自身がVCから切断された場合はクリーンアップ
+        if (event.member.id == selfId) {
+            if (event.channelJoined == null) {
+                autoJoinedGuilds.remove(guild.id)
+                detach(guild.id)
+            } else {
+                attachIfEnabled(guild)
+            }
+            return
+        }
+
+        if (!WatchPermissions.isFeatureEnabled(guild.id)) return
+        val vcCfg = watchConfigService.getVcConfig(guild.id)
+        if (!vcCfg.enabled) return
+
+        val joinedChannel = event.channelJoined
+        val leftChannel = event.channelLeft
+        val audioManager = guild.audioManager
+
+        // 自動参加: 監視対象ユーザーがVCに入り、BotがまだどのVCにも入っていない場合
+        if (vcCfg.autoJoin && joinedChannel != null && !audioManager.isConnected && audioManager.connectedChannel == null) {
+            val target = watchConfigService.getTarget(guild.id, event.member.id, activeOnly = true)
+            val cycle = target?.currentCycleId?.let { watchCycleService.getCycleById(it) }
+            if (target != null && cycle?.status == WatchCycleStatus.ACTIVE) {
+                runCatching {
+                    audioManager.openAudioConnection(joinedChannel)
+                    autoJoinedGuilds += guild.id
+                    attachIfEnabled(guild)
+                    OhagiBot.logger.info(
+                        "監視対象ユーザーのVC参加を検知し自動接続しました: guild={}, vc={}, user={}",
+                        guild.id,
+                        joinedChannel.name,
+                        event.member.id,
+                    )
+                }.onFailure {
+                    OhagiBot.logger.warn("VC自動接続に失敗しました: guild={}, vc={}", guild.id, joinedChannel.id, it)
+                }
+            }
+        }
+
+        // 自動退出: Botが自動参加していたVCにアクティブ監視対象ユーザーが誰もいなくなった場合
+        if (leftChannel != null && guild.id in autoJoinedGuilds) {
+            val connected = audioManager.connectedChannel
+            if (connected != null && connected.id == leftChannel.id) {
+                val activeTargetIds = watchConfigService.listTargets(guild.id, activeOnly = true)
+                    .map { it.userId }
+                    .toSet()
+                val remainingTargets = connected.members.any { !it.user.isBot && it.id in activeTargetIds }
+                if (!remainingTargets) {
+                    OhagiBot.logger.info("監視対象ユーザーがVCから退出したため自動切断します: guild={}, vc={}", guild.id, connected.name)
+                    detach(guild.id, closeIfAutoJoined = true)
+                }
+            }
+        }
+    }
+
+    private data class CombinedFrame(
+        val timestampMs: Long,
+        val pcm: ByteArray,
+    )
+
+    private class TargetSpeechBuffer(
+        val userId: String,
+        val startMs: Long,
+    ) {
+        var lastVoicedMs: Long = startMs
+        var voicedFrames: Int = 0
+        val pcmOut = ByteArrayOutputStream()
+    }
+
+    private data class FlushedSpeechChunk(
+        val userId: String,
+        val startMs: Long,
+        val endMs: Long,
+        val voicedMs: Int,
+        val targetPcm: ByteArray,
+        val combinedMixPcm: ByteArray?,
+        val otherSpeakerNames: List<String>,
+    )
+
+    private class GuildVoiceSession(private val guildId: String) : AudioReceiveHandler {
+        private val combinedLock = Any()
+        private val combinedRing = ArrayDeque<CombinedFrame>(RING_BUFFER_MAX_FRAMES + 16)
+        private val otherVoiceTimestamps = ArrayDeque<Pair<Long, String>>(256)
+
+        private val speechBuffers = ConcurrentHashMap<String, TargetSpeechBuffer>()
+        private val cachedTargetUserIds = AtomicLong(0L)
+        @Volatile
+        private var targetUserIdSet: Set<String> = emptySet()
+        private var tickerJob: Job? = null
+
+        override fun canReceiveCombined(): Boolean = true
+        override fun canReceiveUser(): Boolean = true
+
+        fun startTicker() {
+            tickerJob?.cancel()
+            tickerJob = OhagiBot.scope.launch {
+                while (isActive) {
+                    delay(500L)
+                    flushExpiredBuffers()
+                }
+            }
+        }
+
+        fun stop() {
+            tickerJob?.cancel()
+            tickerJob = null
+            speechBuffers.clear()
+            synchronized(combinedLock) {
+                combinedRing.clear()
+                otherVoiceTimestamps.clear()
+            }
+        }
+
+        private fun getActiveTargetUserIds(now: Long): Set<String> {
+            val last = cachedTargetUserIds.get()
+            if (now - last > TARGET_CACHE_REFRESH_MILLIS && cachedTargetUserIds.compareAndSet(last, now)) {
+                targetUserIdSet = runCatching {
+                    watchConfigService.listTargets(guildId, activeOnly = true).map { it.userId }.toSet()
+                }.getOrDefault(targetUserIdSet)
+            }
+            return targetUserIdSet
+        }
+
+        override fun handleCombinedAudio(combinedAudio: CombinedAudio) {
+            val now = System.currentTimeMillis()
+            val pcm = combinedAudio.getAudioData(1.0)
+            synchronized(combinedLock) {
+                if (combinedRing.size >= RING_BUFFER_MAX_FRAMES) {
+                    combinedRing.removeFirst()
+                }
+                combinedRing.addLast(CombinedFrame(now, pcm))
+            }
+        }
+
+        override fun handleUserAudio(userAudio: UserAudio) {
+            val user = userAudio.user
+            if (user.isBot) return
+            val now = System.currentTimeMillis()
+            val vcCfg = watchConfigService.getVcConfig(guildId)
+            if (!vcCfg.enabled) return
+
+            val pcm = userAudio.getAudioData(1.0)
+            val rms = computeRms16Be(pcm)
+            val isVoiced = rms >= vcCfg.rmsThreshold
+            val activeTargets = getActiveTargetUserIds(now)
+
+            if (user.id !in activeTargets) {
+                if (isVoiced) {
+                    synchronized(combinedLock) {
+                        if (otherVoiceTimestamps.size >= 250) {
+                            otherVoiceTimestamps.removeFirst()
+                        }
+                        otherVoiceTimestamps.addLast(now to user.effectiveName)
+                    }
+                }
+                return
+            }
+
+            if (isVoiced) {
+                val buf = speechBuffers.computeIfAbsent(user.id) { TargetSpeechBuffer(user.id, now) }
+                synchronized(buf) {
+                    buf.lastVoicedMs = now
+                    buf.voicedFrames++
+                    if (buf.pcmOut.size() < MAX_USER_PCM_BYTES) {
+                        buf.pcmOut.write(pcm)
+                    }
+                }
+            } else {
+                // 発話中の短い息継ぎ・無音は自然な音声としてそのまま保持（無音フラッシュ前まで）
+                val existing = speechBuffers[user.id] ?: return
+                synchronized(existing) {
+                    if (now - existing.lastVoicedMs < vcCfg.silenceFlushMs && existing.pcmOut.size() < MAX_USER_PCM_BYTES) {
+                        existing.pcmOut.write(pcm)
+                    }
+                }
+            }
+        }
+
+        private fun flushExpiredBuffers() {
+            val now = System.currentTimeMillis()
+            val vcCfg = watchConfigService.getVcConfig(guildId)
+            val maxChunkMs = vcCfg.maxChunkSeconds * 1000L
+            val toEvaluate = mutableListOf<FlushedSpeechChunk>()
+
+            for ((uid, buf) in speechBuffers) {
+                val shouldFlush = synchronized(buf) {
+                    (now - buf.lastVoicedMs >= vcCfg.silenceFlushMs) ||
+                        (now - buf.startMs >= maxChunkMs)
+                }
+                if (!shouldFlush) continue
+                val removed = speechBuffers.remove(uid) ?: continue
+                val chunk = synchronized(removed) {
+                    val voicedMs = removed.voicedFrames * 20
+                    if (voicedMs < vcCfg.minSpeechMs || removed.pcmOut.size() == 0) {
+                        null
+                    } else {
+                        val windowStart = removed.startMs - PRE_CONTEXT_MILLIS
+                        val windowEnd = (removed.lastVoicedMs + POST_CONTEXT_MILLIS).coerceAtMost(now)
+                        val (mixPcm, speakers) = extractContextMixIfOtherSpoke(windowStart, windowEnd)
+                        FlushedSpeechChunk(
+                            userId = removed.userId,
+                            startMs = removed.startMs,
+                            endMs = removed.lastVoicedMs,
+                            voicedMs = voicedMs,
+                            targetPcm = removed.pcmOut.toByteArray(),
+                            combinedMixPcm = mixPcm,
+                            otherSpeakerNames = speakers,
+                        )
+                    }
+                }
+                if (chunk != null) {
+                    toEvaluate += chunk
+                }
+            }
+
+            toEvaluate.forEach { chunk ->
+                OhagiBot.scope.launch {
+                    evaluateVoiceChunk(guildId, chunk)
+                }
+            }
+        }
+
+        /**
+         * コスト最適化: 対象の発話前後ウィンドウ内に他メンバーの有音発話がある場合のみ
+         * VC全体のミックス音声を切り出す。他メンバーが無音なら null を返して音声トークンを節約する。
+         */
+        private fun extractContextMixIfOtherSpoke(windowStart: Long, windowEnd: Long): Pair<ByteArray?, List<String>> {
+            synchronized(combinedLock) {
+                val speakers = otherVoiceTimestamps
+                    .asSequence()
+                    .filter { (ts, _) -> ts in windowStart..windowEnd }
+                    .map { it.second }
+                    .distinct()
+                    .take(5)
+                    .toList()
+                if (speakers.isEmpty()) {
+                    return null to emptyList()
+                }
+                val out = ByteArrayOutputStream()
+                for (frame in combinedRing) {
+                    if (frame.timestampMs in windowStart..windowEnd) {
+                        out.write(frame.pcm)
+                    }
+                }
+                val bytes = out.toByteArray()
+                return (bytes.takeIf { it.isNotEmpty() }) to speakers
+            }
+        }
+    }
+
+    private suspend fun evaluateVoiceChunk(guildId: String, chunk: FlushedSpeechChunk) {
+        val aiClient = OhagiBot.aiModerationClient
+        if (aiClient == null || !aiClient.isConfigured) return
+
+        val guild = OhagiBot.jda.getGuildById(guildId) ?: return
+        if (!WatchPermissions.isFeatureEnabled(guild.id)) return
+        val config = watchConfigService.getOrCreateConfig(guild.id)
+        if (!config.aiEnabled) return
+
+        val target = watchConfigService.getTarget(guild.id, chunk.userId, activeOnly = true) ?: return
+        val cycle = target.currentCycleId?.let { watchCycleService.getCycleById(it) } ?: return
+        if (cycle.status != WatchCycleStatus.ACTIVE) return
+
+        val vc = guild.audioManager.connectedChannel
+        val vcName = vc?.name ?: "VC"
+        val vcId = vc?.id
+
+        val targetWav = pcm48kStereoBeToWav16kMonoLe(chunk.targetPcm)
+        if (targetWav.size <= 44) return
+
+        val attachments = mutableListOf(
+            ModerationAttachment(
+                fileName = "vc_target_speech.wav",
+                mimeType = "audio/wav",
+                sizeBytes = targetWav.size.toLong(),
+                bytes = targetWav,
+            )
+        )
+        val hasContextMix = chunk.combinedMixPcm != null && chunk.combinedMixPcm.isNotEmpty()
+        if (hasContextMix) {
+            val mixWav = pcm48kStereoBeToWav16kMonoLe(chunk.combinedMixPcm!!)
+            if (mixWav.size > 44) {
+                attachments += ModerationAttachment(
+                    fileName = "vc_context_mix.wav",
+                    mimeType = "audio/wav",
+                    sizeBytes = mixWav.size.toLong(),
+                    bytes = mixWav,
+                )
+            }
+        }
+
+        val rules = watchAiService.listRulesForEvaluation(guild.id, target.id)
+        val feedbacks = watchAiService.getFewShotFeedbacks(guild.id, target.id, limit = 12)
+        val taskCfg = watchAiService.getTaskConfig(guild.id, AiTaskType.VC_MODERATION)
+            ?: watchAiService.getTaskConfig(guild.id, AiTaskType.MODERATION)
+        val targetDisplayName = guild.getMemberById(target.userId)?.effectiveName
+            ?: guild.jda.getUserById(target.userId)?.effectiveName
+            ?: target.userId
+
+        val durationSec = String.format(Locale.US, "%.1f", chunk.voicedMs / 1000.0)
+        val triggerNote = buildString {
+            append("これはVC（#${vcName}）内での音声発話の審査です。")
+            append("添付1の `vc_target_speech.wav` が監視対象ユーザー本人（${targetDisplayName}）の単独音声（有音約${durationSec}秒）です。")
+            if (hasContextMix) {
+                append("添付2の `vc_context_mix.wav` は発話の直前〜直後を含むVC全体の会話ミックス音声（周囲話者: ${chunk.otherSpeakerNames.joinToString(", ")}）です。")
+                append("声のトーン・笑い声・周囲の掛け合いや反応も踏まえて、軽い冗談か実際のルール違反・暴言かを判断してください。")
+            }
+            append("違反を検知した場合は、`reason_ja` に聴き取った該当発言を短く引用しつつ理由を30文字以内で記述してください。")
+        }
+
+        val evalReq = ModerationEvaluationRequest(
+            guildName = guild.name,
+            channelName = "VC:$vcName",
+            targetUserId = target.userId,
+            targetDisplayName = targetDisplayName,
+            personaNote = target.personaNote,
+            rules = rules,
+            feedbacks = feedbacks,
+            contextMessages = emptyList(),
+            targetMessages = listOf("[VC音声発話 (${durationSec}秒)] 添付音声を聴き取ってサーバールールに基づき審査してください。"),
+            attachments = attachments,
+            triggerNote = triggerNote,
+            overrideModel = taskCfg?.modelName,
+            overrideThinkingLevel = taskCfg?.thinkingLevel,
+        )
+
+        OhagiBot.logger.info(
+            "VC音声バッチ評価を実行: guild={}, vc={}, user={}, voicedMs={}, withContextMix={}",
+            guild.id,
+            vcName,
+            target.userId,
+            chunk.voicedMs,
+            hasContextMix,
+        )
+
+        val (result, rawJson) = aiClient.evaluate(evalReq) ?: return
+        val detectedViolations = result.resolvedViolations()
+        if (detectedViolations.isEmpty()) return
+
+        val entries = detectedViolations.mapNotNull { v ->
+            val delta = v.computeFinalDelta(config.aiSensitivity, config.aiMaxDeltaPerEval)
+            if (delta <= 0.0) return@mapNotNull null
+            BatchViolationEntry(
+                delta = delta,
+                category = v.category.take(32),
+                reason = "[VC] ${v.reasonJa.ifBlank { "VC内での不適切発言を検知" }}",
+                sourceChannelId = vcId,
+                sourceMessageId = null,
+                sourceMessageExcerpt = "[VC:#$vcName / ${durationSec}秒] ${v.reasonJa}".take(500),
+                aiRawJson = rawJson,
+            )
+        }
+        if (entries.isEmpty()) return
+
+        val applied = WatchOrchestrator.applyBatchViolations(guild, target, entries) ?: return
+        val (_, recordedEvents) = applied
+        val representative = recordedEvents.maxByOrNull { it.delta } ?: recordedEvents.last()
+
+        val victimId = result.victimUserId?.trim()?.takeIf { it.isNotEmpty() && it != target.userId }
+        if (!watchConfigService.isHiddenTarget(target.id) && result.suggestBanTicket && victimId != null) {
+            if (guild.getMemberById(victimId) != null) {
+                val ticketReason = result.ticketReasonJa?.takeIf { it.isNotBlank() }
+                    ?: representative.reason
+                    ?: "VC内での特定メンバーへの重大な問題発言"
+                BanTicketService.handleAiTicketSuggestion(
+                    guild = guild,
+                    target = target,
+                    victimUserId = victimId,
+                    reason = ticketReason,
+                    sourceScoreEventId = representative.id,
+                    excerpt = "[VC:#$vcName] ${representative.reason ?: ""}".take(300),
+                )
+            }
+        }
+    }
+
+    internal fun computeRms16Be(pcm: ByteArray): Double {
+        if (pcm.size < 2) return 0.0
+        var sumSq = 0.0
+        val samples = pcm.size / 2
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val sample = ((pcm[i].toInt() shl 8) or (pcm[i + 1].toInt() and 0xFF)).toShort().toDouble()
+            sumSq += sample * sample
+            i += 2
+        }
+        return sqrt(sumSq / samples.coerceAtLeast(1))
+    }
+
+    /**
+     * JDA受信PCM (48kHz / 16bit Signed Big-Endian / Stereo) を
+     * 16kHz / 16bit Signed Little-Endian / Mono の WAV バイト列へ変換する。
+     */
+    internal fun pcm48kStereoBeToWav16kMonoLe(pcm48kStereoBe: ByteArray): ByteArray {
+        val outSamples = pcm48kStereoBe.size / 12
+        val dataSize = outSamples * 2
+        val out = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+
+        out.put("RIFF".toByteArray(Charsets.US_ASCII))
+        out.putInt(36 + dataSize)
+        out.put("WAVE".toByteArray(Charsets.US_ASCII))
+        out.put("fmt ".toByteArray(Charsets.US_ASCII))
+        out.putInt(16)
+        out.putShort(1)
+        out.putShort(1)
+        out.putInt(16000)
+        out.putInt(16000 * 2)
+        out.putShort(2)
+        out.putShort(16)
+        out.put("data".toByteArray(Charsets.US_ASCII))
+        out.putInt(dataSize)
+
+        var offset = 0
+        for (s in 0 until outSamples) {
+            var acc = 0
+            for (k in 0 until 3) {
+                val base = offset + k * 4
+                val left = ((pcm48kStereoBe[base].toInt() shl 8) or (pcm48kStereoBe[base + 1].toInt() and 0xFF)).toShort().toInt()
+                val right = ((pcm48kStereoBe[base + 2].toInt() shl 8) or (pcm48kStereoBe[base + 3].toInt() and 0xFF)).toShort().toInt()
+                acc += (left + right) / 2
+            }
+            val monoSample = (acc / 3).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            out.putShort(monoSample)
+            offset += 12
+        }
+        return out.array()
+    }
+}

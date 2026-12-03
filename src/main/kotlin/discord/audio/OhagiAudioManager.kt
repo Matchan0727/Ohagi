@@ -37,10 +37,12 @@ object OhagiAudioManager {
         )
         if (ttsChannelId != null) {
             audioManager.openAudioConnection(guild.getVoiceChannelById(ttsChannelId)!!)
+            jp.simplespace.watch.WatchVoiceMonitor.attachIfEnabled(guild)
         }
     }
 
     fun destroyGuildAudio(guildId: String) {
+        jp.simplespace.watch.WatchVoiceMonitor.detach(guildId)
         val info = guildMap[guildId]?: return
         guildMap.remove(guildId)
         info.audioManager.sendingHandler = null

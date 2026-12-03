@@ -864,5 +864,14 @@ class WatchSystemTest {
         assertTrue(everyonePolicy.allowEveryone)
         assertFalse(everyonePolicy.allowHere)
         assertEquals(jp.simplespace.db.WatchMessageType.BAN_EXECUTED, jp.simplespace.db.WatchMessageType.fromKey("ban_executed"))
+
+        // VC音声監視: タスク種別・RMS計測・48kHz Stereo BE -> 16kHz Mono LE WAV変換
+        assertEquals(AiTaskType.VC_MODERATION, AiTaskType.fromString("vc_moderation"))
+        val silentPcm = ByteArray(3840) // 20ms silence
+        assertEquals(0.0, WatchVoiceMonitor.computeRms16Be(silentPcm))
+        val wav = WatchVoiceMonitor.pcm48kStereoBeToWav16kMonoLe(silentPcm)
+        assertEquals(44 + (3840 / 12) * 2, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
     }
 }

@@ -62,6 +62,7 @@ class WatchCommand : SlashCommand() {
             WatchConfigAiSub(),
             WatchConfigMentionSub(),
             WatchConfigPrefilterSub(),
+            WatchConfigVcSub(),
             // score グループ
             WatchScoreAdjustSub(),
             // ai グループ
@@ -901,6 +902,81 @@ private class WatchConfigPrefilterSub : SlashCommand() {
             append("- **記号のみ発言**: 自動スキップ\n")
             append("- **無視ワード（${cfg.ignoreWords.size}件）**:\n$wordsLine")
         }
+    }
+}
+
+private class WatchConfigVcSub : SlashCommand() {
+    init {
+        name = "vc"
+        help = "VC音声監視（VAD・連続発話まとめ・自動参加/退出）の設定を確認・変更します。"
+        subcommandGroup = configGroup()
+        options = listOf(
+            OptionData(OptionType.BOOLEAN, "enabled", "VC音声監視を有効にするか（デフォルト false）", false),
+            OptionData(OptionType.BOOLEAN, "auto_join", "監視対象ユーザーがVCに入ったら自動参加・退出するか（デフォルト false）", false),
+            OptionData(OptionType.INTEGER, "min_speech_ms", "AI審査対象とする最小発話時間(ms)（200〜3000、デフォルト 600）", false)
+                .setRequiredRange(200, 3000),
+            OptionData(OptionType.INTEGER, "silence_flush_ms", "連続発話をまとめる無音待機時間(ms)（1500〜8000、デフォルト 3500）", false)
+                .setRequiredRange(1500, 8000),
+            OptionData(OptionType.NUMBER, "rms_threshold", "発話検知の音量しきい値 RMS（50〜2000、デフォルト 220）", false)
+                .setRequiredRange(50.0, 2000.0),
+        )
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        guild!!
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val enabledOpt = event.getOption("enabled")?.asBoolean
+        val autoJoinOpt = event.getOption("auto_join")?.asBoolean
+        val minSpeechOpt = event.getOption("min_speech_ms")?.asInt
+        val silenceFlushOpt = event.getOption("silence_flush_ms")?.asInt
+        val rmsOpt = event.getOption("rms_threshold")?.asDouble
+
+        val hasChange = enabledOpt != null || autoJoinOpt != null || minSpeechOpt != null || silenceFlushOpt != null || rmsOpt != null
+        val cfg = if (hasChange) {
+            val updated = watchConfigService.updateVcConfig(guild.id) { cur ->
+                cur.copy(
+                    enabled = enabledOpt ?: cur.enabled,
+                    autoJoin = autoJoinOpt ?: cur.autoJoin,
+                    minSpeechMs = minSpeechOpt ?: cur.minSpeechMs,
+                    silenceFlushMs = silenceFlushOpt ?: cur.silenceFlushMs,
+                    rmsThreshold = rmsOpt ?: cur.rmsThreshold,
+                )
+            }
+            if (updated.enabled) {
+                jp.simplespace.watch.WatchVoiceMonitor.attachIfEnabled(guild)
+            } else {
+                jp.simplespace.watch.WatchVoiceMonitor.detach(guild.id, closeIfAutoJoined = true)
+            }
+            updated
+        } else {
+            watchConfigService.getVcConfig(guild.id)
+        }
+
+        val monitoringNow = jp.simplespace.watch.WatchVoiceMonitor.isMonitoring(guild.id)
+        val connectedVc = guild.audioManager.connectedChannel?.name
+        val statusLine = if (monitoringNow && connectedVc != null) {
+            "🟢 監視稼働中（VC: **$connectedVc**）"
+        } else {
+            "⚫ 待機中（VC未接続またはOFF）"
+        }
+
+        val body = buildString {
+            append("- **VC音声監視**: **${if (cfg.enabled) "ON" else "OFF"}**（現在: $statusLine）\n")
+            append("- **自動参加・自動退出**: **${if (cfg.autoJoin) "ON" else "OFF"}**（OFF時は `/join` で参加中のVCを監視）\n")
+            append("- **最小発話時間**: `${cfg.minSpeechMs}ms` | **連続発話まとめ無音待機**: `${cfg.silenceFlushMs}ms`\n")
+            append("- **音量しきい値 (RMS)**: `${String.format(Locale.US, "%.0f", cfg.rmsThreshold)}`\n")
+            append("-# ※ VC専用モデル・思考量は `/watch ai model task:VC_MODERATION` で個別設定できます。")
+        }
+
+        replyEph(
+            event,
+            if (hasChange) "🎙️ VC音声監視設定を更新しました" else "🎙️ VC音声監視設定",
+            body,
+            if (hasChange) Color(0x2E, 0xCC, 0x71) else Color(0x36, 0xB8, 0xFA),
+        )
     }
 }
 
