@@ -20,8 +20,13 @@ object WatchPermissions {
     fun isFeatureEnabled(guildId: String): Boolean =
         guildFeatureService.isEnabled(guildId, FeatureKey.WATCH_SYSTEM)
 
+    fun isActiveWatchedTarget(guildId: String, userId: String): Boolean =
+        watchConfigService.getTarget(guildId, userId, activeOnly = true) != null
+
     fun isGuildWatchAdmin(guild: Guild, member: Member): Boolean {
         if (isBotOwner(member.id)) return true
+        // 監視対象ユーザーはサーバー管理権限や管理者ロールを持っていてもWatch管理操作不可
+        if (isActiveWatchedTarget(guild.id, member.id)) return false
         if (member.hasPermission(Permission.ADMINISTRATOR) || member.hasPermission(Permission.BAN_MEMBERS)) {
             return true
         }
@@ -58,6 +63,19 @@ object WatchPermissions {
     }
 
     fun ensureAdminOrReply(event: IReplyCallback, guild: Guild, member: Member?): Boolean {
+        if (member != null && !isBotOwner(member.id)) {
+            val activeTarget = watchConfigService.getTarget(guild.id, member.id, activeOnly = true)
+            if (activeTarget != null && !watchConfigService.isHiddenTarget(activeTarget.id)) {
+                event.replyComponents(
+                    simpleTitleAndDescriptionContainer(
+                        "操作できません",
+                        "監視対象ユーザーに指定されているため、サーバーの管理権限がある場合でも Watch システムの設定・ルール・管理操作を行うことはできません。",
+                        Color.RED,
+                    )
+                ).useComponentsV2().setEphemeral(true).queue()
+                return false
+            }
+        }
         if (member == null || !isGuildWatchAdmin(guild, member)) {
             event.replyComponents(
                 simpleTitleAndDescriptionContainer(
