@@ -10,17 +10,17 @@ WORKDIR /usr/src/app
 RUN gradle buildFatJar --no-daemon
 
 #
-# PACKAGE STAGE
+# PACKAGE STAGE (Ubuntu 24.04 Noble: glibc 2.39 + libstdc++6 for jdave native library)
 #
-FROM amazoncorretto:25.0.3
-RUN dnf install -y fontconfig libstdc++ libgcc openssl-libs && \
+FROM eclipse-temurin:25-jre-noble
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends fontconfig curl ca-certificates libstdc++6 && \
     mkdir -p /usr/app/fonts /usr/share/fonts/noto && \
     curl -fsSL "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf" -o /usr/app/fonts/NotoSansJP-Regular.otf && \
     curl -fsSL "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/Japanese/NotoSansCJKjp-Bold.otf" -o /usr/app/fonts/NotoSansJP-Bold.otf && \
     cp /usr/app/fonts/*.otf /usr/share/fonts/noto/ && \
     fc-cache -fv && \
-    dnf clean all
+    rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/src/app/build/libs/Ohagi-all.jar /usr/app/Ohagi-all.jar
 EXPOSE 8080 31809
 CMD ["java","--enable-native-access=ALL-UNNAMED","-jar","/usr/app/Ohagi-all.jar"]
-
