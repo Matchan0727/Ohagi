@@ -259,7 +259,7 @@ private class WatchTargetStatusSub : SlashCommand() {
         help = "監視対象（隠れ監視対象含む）のステータスカードを自分だけに表示します。"
         subcommandGroup = targetGroup()
         options = listOf(
-            OptionData(OptionType.STRING, "user", "ステータスカードを確認する監視対象メンバー（補完候補から選択、またはユーザーID）", true)
+            OptionData(OptionType.STRING, "user", "ステータスカードを確認する監視対象メンバー（省略時は自分自身）", false)
                 .setAutoComplete(true),
         )
     }
@@ -268,27 +268,17 @@ private class WatchTargetStatusSub : SlashCommand() {
         val guild = event.guild
         if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
         guild!!
-        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
 
         val rawUser = event.optString("user")?.trim().orEmpty()
-        val userId = rawUser.removePrefix("<@!").removePrefix("<@").removeSuffix(">").trim()
-        if (userId.isBlank()) {
-            replyEph(event, "入力エラー", "監視対象メンバーを補完候補から選択してください。", Color.RED)
-            return
+        val userId = if (rawUser.isBlank()) {
+            event.user.id
+        } else {
+            rawUser.removePrefix("<@!").removePrefix("<@").removeSuffix(">").trim()
         }
+
         val target = watchConfigService.getTarget(guild.id, userId, activeOnly = false)
         if (target == null) {
             replyEph(event, "エラー", "<@$userId> (`$userId`) は監視対象に登録されていません。", Color.RED)
-            return
-        }
-        if (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
-            val isHidden = watchConfigService.isHiddenTarget(target.id)
-            val msg = if (isHidden) {
-                "<@$userId> (`$userId`) は監視対象に登録されていません。"
-            } else {
-                "監視対象者本人は自分のステータスカードを確認できません。"
-            }
-            replyEph(event, if (isHidden) "エラー" else "操作できません", msg, Color.RED)
             return
         }
         val cycle = target.currentCycleId?.let { watchCycleService.getCycleById(it) }

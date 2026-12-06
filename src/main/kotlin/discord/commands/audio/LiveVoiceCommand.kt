@@ -27,7 +27,9 @@ class LiveVoiceCommand : SlashCommand() {
         contexts = arrayOf(InteractionContextType.GUILD)
         children = arrayOf(
             LiveJoinSub(),
+            LiveStopSub(),
             LiveLeaveSub(),
+            LiveVoiceSub(),
             LiveStatusSub(),
             LiveMuteSub(),
             LiveUnmuteSub(),
@@ -109,7 +111,7 @@ private class LiveJoinSub : SlashCommand() {
                         append("- **会話モード**: ${snap.mode.displayName}\n")
                         append("- **無音オート終了**: **${snap.idleTimeoutMinutes}分間** 発話がない場合（または全員退出時）に自動終了します\n")
                         append("- **コスト最適化**: クライアントVAD無音カット・コンテキスト圧縮有効\n")
-                        append("-# 終了: `/live leave` | 一時停止: `/live mute` | 状況確認: `/live status` | モデル変更: `/live config`")
+                        append("-# 声変更: `/live voice` | 会話のみ終了: `/live stop` | VC退出: `/live leave` | 一時停止: `/live mute` | 状況: `/live status`")
                     }
                     hook.editOriginalComponents(
                         simpleTitleAndDescriptionContainer("🎙️ リアルタイムAI会話を開始しました", desc, Color(0x2E, 0xCC, 0x71))
@@ -119,6 +121,89 @@ private class LiveJoinSub : SlashCommand() {
                         simpleTitleAndDescriptionContainer(
                             "開始できませんでした",
                             "Gemini Live セッションの開始に失敗しました。\n理由: `${err.message ?: err.javaClass.simpleName}`",
+                            Color.RED,
+                        )
+                    ).useComponentsV2().queue()
+                }
+            }
+        }
+    }
+}
+
+private class LiveStopSub : SlashCommand() {
+    init {
+        name = "stop"
+        help = "VCに参加したまま、リアルタイムAI会話セッションだけを完全に終了します（課金・音声送信を完全停止）。"
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild ?: return
+        if (!LiveVoiceChatManager.isActive(guild.id)) {
+            replyEph(event, "未稼働", "現在リアルタイムAI会話セッションは稼働していません。", Color.GRAY)
+            return
+        }
+        event.deferReply(false).queue { hook ->
+            OhagiBot.scope.launch {
+                val snap = LiveVoiceChatManager.stopSession(
+                    guildId = guild.id,
+                    reason = null,
+                    notify = false,
+                    keepVcConnected = true,
+                )
+                if (snap == null) {
+                    hook.editOriginalComponents(
+                        simpleTitleAndDescriptionContainer("終了済み", "リアルタイムAI会話セッションはすでに終了しています。", Color.GRAY)
+                    ).useComponentsV2().queue()
+                    return@launch
+                }
+                val elapsedSec = ((System.currentTimeMillis() - snap.startedAtMs) / 1000L).coerceAtLeast(0L)
+                val body = buildString {
+                    append("<#${snap.voiceChannelId}> に接続したまま、**リアルタイムAI会話セッションを完全に終了**しました（API接続・課金停止済み）。\n\n")
+                    append("- **接続時間**: `${elapsedSec / 60}分${elapsedSec % 60}秒` | **会話ターン**: `${snap.turnCount}回`\n")
+                    append("- **送信音声（VAD後）**: `${String.format(Locale.US, "%.1f", snap.sentAudioSeconds)}秒` | **Bot発声**: `${String.format(Locale.US, "%.1f", snap.receivedAudioSeconds)}秒`\n")
+                    append("- **概算コスト**: **${LiveVoiceChatManager.formatCostJpy(snap.estimatedCostUsd)}**\n")
+                    append("-# 再開したいときは `/live join`、VCから退出させたいときは `/bye` を実行してください。")
+                }
+                hook.editOriginalComponents(
+                    simpleTitleAndDescriptionContainer("⏹️ リアルタイムAI会話を終了しました（VC滞在）", body, Color(0x36, 0xB8, 0xFA))
+                ).useComponentsV2().queue()
+            }
+        }
+    }
+}
+
+private class LiveVoiceSub : SlashCommand() {
+    init {
+        name = "voice"
+        help = "リアルタイムAI会話中にBotのボイス（声プリセット）を切り替えます。"
+        val voiceOpt = OptionData(OptionType.STRING, "voice", "変更先のボイス名", true)
+        LiveVoiceChatManager.SUPPORTED_VOICES.forEach { v -> voiceOpt.addChoice(v, v) }
+        options = listOf(voiceOpt)
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild ?: return
+        if (!LiveVoiceChatManager.isActive(guild.id)) {
+            replyEph(event, "未稼働", "現在リアルタイムAI会話セッションは稼働していません。先に `/live join` で開始してください。", Color.GRAY)
+            return
+        }
+        val newVoice = event.optString("voice")?.trim() ?: return
+        event.deferReply(false).queue { hook ->
+            OhagiBot.scope.launch {
+                val res = LiveVoiceChatManager.changeVoice(guild.id, newVoice)
+                res.onSuccess { snap ->
+                    hook.editOriginalComponents(
+                        simpleTitleAndDescriptionContainer(
+                            "🗣️ ボイスを変更しました",
+                            "<#${snap.voiceChannelId}> のリアルタイムAI会話のボイスを **`${snap.voiceName}`** に切り替えました！そのまま続けて話しかけてください。",
+                            Color(0x2E, 0xCC, 0x71),
+                        )
+                    ).useComponentsV2().queue()
+                }.onFailure { err ->
+                    hook.editOriginalComponents(
+                        simpleTitleAndDescriptionContainer(
+                            "ボイスを変更できませんでした",
+                            "理由: `${err.message ?: err.javaClass.simpleName}`",
                             Color.RED,
                         )
                     ).useComponentsV2().queue()

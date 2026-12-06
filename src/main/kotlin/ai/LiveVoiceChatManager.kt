@@ -236,8 +236,8 @@ object LiveVoiceChatManager {
         val client = getOrBuildClient()
             ?: return@withContext Result.failure(IllegalStateException("Gemini API の認証情報が設定されていません。"))
 
-        // 既存セッションがあれば先に終了
-        stopSession(guild.id, reason = null, notify = false)
+        // 既存セッションがあれば先に終了（同一VCへの再開始時に切断させない）
+        stopSession(guild.id, reason = null, notify = false, keepVcConnected = true)
 
         val model = resolveLiveModel(guild.id)
         val thinkingLevel = resolveLiveThinkingLevel(guild.id)
@@ -292,14 +292,16 @@ object LiveVoiceChatManager {
         reason: String? = null,
         notify: Boolean = false,
         forceDisconnectVc: Boolean = false,
+        keepVcConnected: Boolean = false,
     ): LiveSessionSnapshot? {
         val session = sessions.remove(guildId) ?: return null
         val snap = session.snapshot()
-        session.shutdown(forceDisconnectVc = forceDisconnectVc)
+        session.shutdown(forceDisconnectVc = forceDisconnectVc, keepVcConnected = keepVcConnected)
         OhagiBot.logger.info(
-            "Gemini Live VC会話セッションを終了しました: guild={}, reason={}, sentSec={}, recvSec={}, estUsd={}",
+            "Gemini Live VC会話セッションを終了しました: guild={}, reason={}, keepVc={}, sentSec={}, recvSec={}, estUsd={}",
             guildId,
             reason ?: "manual",
+            keepVcConnected,
             String.format(Locale.US, "%.1f", snap.sentAudioSeconds),
             String.format(Locale.US, "%.1f", snap.receivedAudioSeconds),
             String.format(Locale.US, "%.4f", snap.estimatedCostUsd),
@@ -308,6 +310,17 @@ object LiveVoiceChatManager {
             session.sendNotifyMessage(reason, snap)
         }
         return snap
+    }
+
+    suspend fun changeVoice(guildId: String, newVoiceName: String): Result<LiveSessionSnapshot> {
+        val session = sessions[guildId]
+            ?: return Result.failure(IllegalStateException("現在リアルタイムAI会話セッションは稼働していません。"))
+        val safeVoice = SUPPORTED_VOICES.firstOrNull { it.equals(newVoiceName.trim(), ignoreCase = true) }
+            ?: return Result.failure(IllegalArgumentException("未対応のボイス名です: `$newVoiceName`（利用可能: ${SUPPORTED_VOICES.joinToString(", ")}）"))
+        if (session.voiceName.equals(safeVoice, ignoreCase = true)) {
+            return Result.success(session.snapshot())
+        }
+        return session.switchVoice(safeVoice)
     }
 
     fun setMuted(guildId: String, muted: Boolean): LiveSessionSnapshot? {
@@ -355,7 +368,8 @@ object LiveVoiceChatManager {
         private val notifyChannelId: String?,
         val model: String,
         val thinkingLevel: String,
-        val voiceName: String,
+        @Volatile
+        var voiceName: String,
         val mode: LiveTalkMode,
         val idleTimeoutMinutes: Int,
         private val customPersona: String?,
@@ -516,6 +530,75 @@ object LiveVoiceChatManager {
                         }
                         null
                     }
+            }
+        }
+
+        suspend fun switchVoice(newVoice: String): Result<LiveSessionSnapshot> = withContext(Dispatchers.IO) {
+            if (closed.get()) {
+                return@withContext Result.failure(IllegalStateException("セッションはすでに終了しています。"))
+            }
+            if (!reconnecting.compareAndSet(false, true)) {
+                return@withContext Result.failure(IllegalStateException("現在セッションの再接続処理中です。数秒後にもう一度お試しください。"))
+            }
+            val prevVoice = voiceName
+            try {
+                voiceName = newVoice
+                sendHandler.clear()
+                val old = asyncSession
+                asyncSession = null
+                runCatching { old?.close()?.get(3, TimeUnit.SECONDS) }
+                if (closed.get()) {
+                    return@withContext Result.failure(IllegalStateException("セッションが終了されました。"))
+                }
+
+                // まず会話記憶を保持したまま再接続を試行し、サーバー側が再開ハンドルでの声変更を拒否した場合は新規接続へフォールバック
+                val next = runCatching {
+                    val cfg = buildConnectConfig(resumptionHandle)
+                    client.async.live.connect(model, cfg).get(20, TimeUnit.SECONDS)
+                }.recoverCatching { firstErr ->
+                    if (!resumptionHandle.isNullOrBlank()) {
+                        OhagiBot.logger.info(
+                            "ボイス変更時のセッション再開が拒否されたため新規セッションで再接続します: guild={}, voice={}, err={}",
+                            guildId,
+                            newVoice,
+                            firstErr.message,
+                        )
+                        resumptionHandle = null
+                        val freshCfg = buildConnectConfig(null)
+                        client.async.live.connect(model, freshCfg).get(20, TimeUnit.SECONDS)
+                    } else {
+                        throw firstErr
+                    }
+                }.getOrThrow()
+
+                if (closed.get()) {
+                    runCatching { next.close() }
+                    return@withContext Result.failure(IllegalStateException("セッションが終了されました。"))
+                }
+                asyncSession = next
+                reconnectCount++
+                lastActivityAtMs.set(System.currentTimeMillis())
+                OhagiBot.logger.info(
+                    "Gemini Live ボイスを切り替えました: guild={}, {} -> {}",
+                    guildId,
+                    prevVoice,
+                    newVoice,
+                )
+                next.receive { message -> handleServerMessage(message) }
+                    .exceptionally { err ->
+                        if (!closed.get()) {
+                            OhagiBot.logger.warn("Gemini Live ボイス変更後の受信切断: guild={}, err={}", guildId, err.message)
+                            scheduleReconnect("post_voice_switch_closed")
+                        }
+                        null
+                    }
+                Result.success(snapshot())
+            } catch (e: Exception) {
+                voiceName = prevVoice
+                OhagiBot.logger.error("Gemini Live ボイス変更に失敗しました: guild={}, targetVoice={}", guildId, newVoice, e)
+                Result.failure(e)
+            } finally {
+                reconnecting.set(false)
             }
         }
 
@@ -747,7 +830,7 @@ object LiveVoiceChatManager {
             }
         }
 
-        fun shutdown(forceDisconnectVc: Boolean = false) {
+        fun shutdown(forceDisconnectVc: Boolean = false, keepVcConnected: Boolean = false) {
             if (!closed.compareAndSet(false, true)) return
             watchdogJob?.cancel()
             watchdogJob = null
@@ -764,14 +847,16 @@ object LiveVoiceChatManager {
                 if (audioManager.sendingHandler === sendHandler) {
                     audioManager.sendingHandler = previousSendingHandler
                 }
-                // 明示的な /live leave 時は確実に切断。
-                // 自動終了時は Live が参加した VC であり、TTS や Watch 自動参加で維持中でなければ切断する。
-                val hasTts = OhagiAudioManager.getAudioManager(guildId) != null
-                val watchAutoJoined = jp.simplespace.watch.WatchVoiceMonitor.isAutoJoined(guildId)
-                val shouldDisconnect = forceDisconnectVc || (joinedByLive && !hasTts && !watchAutoJoined)
-                if (shouldDisconnect) {
-                    jp.simplespace.watch.WatchVoiceMonitor.detach(guildId)
-                    runCatching { audioManager.closeAudioConnection() }
+                if (!keepVcConnected) {
+                    // 明示的な /live leave 時は確実に切断。
+                    // 自動終了時は Live が参加した VC であり、TTS や Watch 自動参加で維持中でなければ切断する。
+                    val hasTts = OhagiAudioManager.getAudioManager(guildId) != null
+                    val watchAutoJoined = jp.simplespace.watch.WatchVoiceMonitor.isAutoJoined(guildId)
+                    val shouldDisconnect = forceDisconnectVc || (joinedByLive && !hasTts && !watchAutoJoined)
+                    if (shouldDisconnect) {
+                        jp.simplespace.watch.WatchVoiceMonitor.detach(guildId)
+                        runCatching { audioManager.closeAudioConnection() }
+                    }
                 }
             }
         }

@@ -405,16 +405,10 @@ class WatchInteractionListener : ListenerAdapter() {
         if (!WatchPermissions.isFeatureEnabled(guild.id)) return
 
         if (event.name == "watch" && event.subcommandGroup == "target" && event.subcommandName == "status" && event.focusedOption.name == "user") {
-            val member = event.member
-            if (member == null || !WatchPermissions.isGuildWatchAdmin(guild, member)) {
-                event.replyChoices(emptyList()).queue()
-                return
-            }
             val typed = event.focusedOption.value.lowercase()
             val targets = watchConfigService.listTargets(guild.id, activeOnly = false)
                 .sortedWith(compareByDescending<jp.simplespace.db.WatchTarget> { it.active }.thenBy { it.id })
             val choices = targets.mapNotNull { target ->
-                if (WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) return@mapNotNull null
                 val displayName = guild.getMemberById(target.userId)?.effectiveName
                     ?: event.jda.getUserById(target.userId)?.effectiveName
                     ?: "User"
