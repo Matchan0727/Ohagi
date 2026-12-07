@@ -58,6 +58,8 @@ private class LiveJoinSub : SlashCommand() {
             voiceOpt,
             OptionData(OptionType.INTEGER, "idle_minutes", "無音が続いたら自動終了するまでの分数（1〜60、デフォルト 5分）", false)
                 .setRequiredRange(1, 60),
+            OptionData(OptionType.INTEGER, "max_cost_jpy", "1セッションの自動終了上限額（円・0で無制限、デフォルト 150円）", false)
+                .setRequiredRange(0, 5000),
             OptionData(OptionType.STRING, "persona", "追加の話し方・キャラクター指示（任意）", false),
         )
     }
@@ -90,6 +92,7 @@ private class LiveJoinSub : SlashCommand() {
         val mode = LiveTalkMode.fromKey(event.optString("mode"))
         val voice = event.optString("voice") ?: LiveVoiceChatManager.DEFAULT_VOICE_NAME
         val idleMinutes = event.getOption("idle_minutes")?.asInt ?: LiveVoiceChatManager.DEFAULT_IDLE_TIMEOUT_MINUTES
+        val maxCostJpy = event.getOption("max_cost_jpy")?.asInt ?: LiveVoiceChatManager.DEFAULT_MAX_COST_JPY
         val persona = event.optString("persona")?.trim()?.take(300)
         val notifyChannel = event.channel as? GuildMessageChannel
 
@@ -102,6 +105,7 @@ private class LiveJoinSub : SlashCommand() {
                     mode = mode,
                     voiceName = voice,
                     idleTimeoutMinutes = idleMinutes,
+                    maxCostJpy = maxCostJpy,
                     customPersona = persona,
                 )
                 res.onSuccess { snap ->
@@ -109,8 +113,9 @@ private class LiveJoinSub : SlashCommand() {
                         append("<#${snap.voiceChannelId}> で **Gemini Live** リアルタイム会話を開始しました！そのまま話しかけてください。\n\n")
                         append("- **モデル**: `${snap.model}` | **思考量**: `${snap.thinkingLevel}` | **声**: `${snap.voiceName}`\n")
                         append("- **会話モード**: ${snap.mode.displayName}\n")
-                        append("- **無音オート終了**: **${snap.idleTimeoutMinutes}分間** 発話がない場合（または全員退出時）に自動終了します\n")
-                        append("- **コスト最適化**: クライアントVAD無音カット・コンテキスト圧縮有効\n")
+                        val capLabel = if (snap.maxCostJpy > 0) "約**${snap.maxCostJpy}円**で自動停止" else "無制限"
+                        append("- **無音オート終了**: **${snap.idleTimeoutMinutes}分間** | **上限キャップ**: $capLabel\n")
+                        append("- **コスト最適化**: 圧縮(3.5k→1.8k)・連続発話ゲートVAD・エコーガード有効\n")
                         append("-# 声変更: `/live voice` | 会話のみ終了: `/live stop` | VC退出: `/live leave` | 一時停止: `/live mute` | 状況: `/live status`")
                     }
                     hook.editOriginalComponents(
@@ -306,7 +311,8 @@ private class LiveStatusSub : SlashCommand() {
             append("- **送信音声（VAD後）**: `${String.format(Locale.US, "%.1f", snap.sentAudioSeconds)}秒` | **Bot発声**: `${String.format(Locale.US, "%.1f", snap.receivedAudioSeconds)}秒` | **ターン**: `${snap.turnCount}回`\n")
             append("- **トークン ($tokenTag)**: 入力 `${snap.inputTokens}` / 出力 `${snap.outputTokens}`" + (if (snap.thinkingTokens > 0L) " / 思考 `${snap.thinkingTokens}`" else "") + "\n")
             append("- **自動再接続回数**: `${snap.reconnectCount}回`\n")
-            append("- **概算コスト（現セッション）**: **${LiveVoiceChatManager.formatCostJpy(snap.estimatedCostUsd)}**")
+            val capSuffix = if (snap.maxCostJpy > 0) " / 上限: 約${snap.maxCostJpy}円" else " / 上限: 無制限"
+            append("- **概算コスト（現セッション）**: **${LiveVoiceChatManager.formatCostJpy(snap.estimatedCostUsd)}**$capSuffix")
         }
         replyEph(event, "🎙️ リアルタイムAI会話ステータス", body, Color(0x36, 0xB8, 0xFA))
     }

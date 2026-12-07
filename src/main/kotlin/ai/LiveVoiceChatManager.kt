@@ -14,6 +14,7 @@ import com.google.genai.types.LiveServerMessage
 import com.google.genai.types.Modality
 import com.google.genai.types.Part
 import com.google.genai.types.PrebuiltVoiceConfig
+import com.google.genai.types.ProactivityConfig
 import com.google.genai.types.RealtimeInputConfig
 import com.google.genai.types.SessionResumptionConfig
 import com.google.genai.types.SlidingWindow
@@ -78,6 +79,7 @@ data class LiveSessionSnapshot(
     val startedAtMs: Long,
     val idleTimeoutMinutes: Int,
     val remainingIdleSeconds: Long,
+    val maxCostJpy: Int,
     val sentAudioSeconds: Double,
     val receivedAudioSeconds: Double,
     val turnCount: Long,
@@ -102,11 +104,15 @@ object LiveVoiceChatManager {
     const val DEFAULT_LIVE_MODEL = "gemini-4-live"
     const val DEFAULT_VOICE_NAME = "Aoede"
     const val DEFAULT_IDLE_TIMEOUT_MINUTES = 5
-    const val DEFAULT_VAD_RMS_THRESHOLD = 220.0
-    private const val VAD_TAIL_MILLIS = 650L
+    const val DEFAULT_MAX_COST_JPY = 150
+    const val DEFAULT_VAD_RMS_THRESHOLD = 320.0
+    private const val ECHO_GUARD_RMS_MULTIPLIER = 2.0
+    private const val VAD_MIN_CONSECUTIVE_FRAMES = 6 // 連続120ms有音で発話開始（打鍵・咳払い誤爆を防止）
+    private const val VAD_PREROLL_FRAMES = 8 // 発話開始直前160msを先頭補完（語頭欠け防止）
+    private const val VAD_TAIL_MILLIS = 1_000L
     private const val SEND_CHUNK_BYTES_16K = 3200 // 100ms @ 16kHz 16bit mono
-    private const val COMPRESSION_TRIGGER_TOKENS = 12_000L
-    private const val COMPRESSION_TARGET_TOKENS = 6_000L
+    private const val COMPRESSION_TRIGGER_TOKENS = 3_500L
+    private const val COMPRESSION_TARGET_TOKENS = 1_800L
     private const val RECEIVE_HANDLER_KEY = "gemini_live_chat"
 
     // Gemini 4 Live 概算料金定数（25 tokens/sec, Input $3/1M, Output $12/1M）
@@ -238,6 +244,7 @@ object LiveVoiceChatManager {
         mode: LiveTalkMode = LiveTalkMode.FREE_TALK,
         voiceName: String = DEFAULT_VOICE_NAME,
         idleTimeoutMinutes: Int = DEFAULT_IDLE_TIMEOUT_MINUTES,
+        maxCostJpy: Int = DEFAULT_MAX_COST_JPY,
         customPersona: String? = null,
     ): Result<LiveSessionSnapshot> = withContext(Dispatchers.IO) {
         if (!isFeatureEnabled(guild.id)) {
@@ -253,6 +260,7 @@ object LiveVoiceChatManager {
         val thinkingLevel = resolveLiveThinkingLevel(guild.id)
         val safeVoice = SUPPORTED_VOICES.firstOrNull { it.equals(voiceName, ignoreCase = true) } ?: DEFAULT_VOICE_NAME
         val safeIdleMin = idleTimeoutMinutes.coerceIn(1, 60)
+        val safeMaxCostJpy = maxCostJpy.coerceIn(0, 5000)
 
         val audioManager = guild.audioManager
         val alreadyConnectedToSameVc = audioManager.connectedChannel?.id == voiceChannel.id ||
@@ -271,6 +279,7 @@ object LiveVoiceChatManager {
             voiceName = safeVoice,
             mode = mode,
             idleTimeoutMinutes = safeIdleMin,
+            maxCostJpy = safeMaxCostJpy,
             customPersona = customPersona?.trim()?.takeIf { it.isNotEmpty() },
             joinedByLive = joinedByLive,
             client = client,
@@ -420,6 +429,7 @@ object LiveVoiceChatManager {
         var voiceName: String,
         val mode: LiveTalkMode,
         val idleTimeoutMinutes: Int,
+        val maxCostJpy: Int,
         @Volatile
         var customPersona: String?,
         private val joinedByLive: Boolean,
@@ -459,6 +469,8 @@ object LiveVoiceChatManager {
 
         private val sendBufLock = Any()
         private val sendPcm16kBuf = ByteArrayOutputStream(SEND_CHUNK_BYTES_16K * 2)
+        private val preRollRing = ArrayDeque<ByteArray>(VAD_PREROLL_FRAMES + 2)
+        private val consecutiveVoicedFrames = AtomicLong(0L)
         private var watchdogJob: Job? = null
 
         fun setMuted(value: Boolean) {
@@ -530,6 +542,7 @@ object LiveVoiceChatManager {
                 startedAtMs = startedAtMs,
                 idleTimeoutMinutes = idleTimeoutMinutes,
                 remainingIdleSeconds = remainingSec,
+                maxCostJpy = maxCostJpy,
                 sentAudioSeconds = sentSec,
                 receivedAudioSeconds = recvSec,
                 turnCount = turnCount.get(),
@@ -546,10 +559,11 @@ object LiveVoiceChatManager {
         private fun buildConnectConfig(handle: String?): LiveConnectConfig {
             val systemInstructionText = buildString {
                 append("あなたはDiscordのボイスチャンネル（サーバー: ${guildName} / VC: #${voiceChannelName}）に参加してリアルタイムで会話するAIアシスタント「${botDisplayName}」です。\n")
-                append("- 自然で親しみやすい日本語の話し言葉で、テンポよく簡潔に（1〜3文程度を目安に）返答してください。\n")
+                append("- 自然で親しみやすい日本語の話し言葉で、**原則 1〜2 文（5〜8 秒程度）でテンポよく簡潔に**返答してください（詳しい説明を求められた時だけ長く話して構いません）。\n")
                 append("- 音声会話なので、マークダウン記号・URL・箇条書きの読み上げは避け、耳で聞いて分かりやすい表現にしてください。\n")
                 if (mode == LiveTalkMode.WAKE_WORD) {
-                    append("- **呼びかけ応答モード**: 「${botDisplayName}」「おはぎ」「ねえボット」など、明らかにあなたへ話しかけられた・質問された時だけ返答してください。人間同士の雑談には割り込まず静かに聞き流してください。\n")
+                    append("- **【厳守】呼びかけ応答モード**: 「${botDisplayName}」「おはぎ」「ボット」「AI」など、あなたの名前や明確な呼びかけが含まれる発言、または直前のあなたの返答に対する明確な続きの会話**だけ**に応答してください。\n")
+                    append("- あなたへの呼びかけがない人間同士の雑談・独り言・ゲームの実況・相槌などには**絶対に返答せず、完全に無言（応答をスキップ）**にしてください。\n")
                 } else {
                     append("- **自由会話モード**: VC内の会話に自然な相槌やツッコミ、質問への回答などでテンポよく参加してください。ただし、話しすぎず会話のキャッチボールを大切にしてください。\n")
                 }
@@ -563,7 +577,7 @@ object LiveVoiceChatManager {
                 resumptionBuilder.handle(handle)
             }
 
-            return LiveConnectConfig.builder()
+            val cfgBuilder = LiveConnectConfig.builder()
                 .responseModalities(Modality.Known.AUDIO)
                 .systemInstruction(Content.fromParts(Part.fromText(systemInstructionText)))
                 .speechConfig(
@@ -589,13 +603,18 @@ object LiveVoiceChatManager {
                     RealtimeInputConfig.builder()
                         .automaticActivityDetection(
                             AutomaticActivityDetection.builder()
-                                .startOfSpeechSensitivity(StartSensitivity.Known.START_SENSITIVITY_HIGH)
-                                .endOfSpeechSensitivity(EndSensitivity.Known.END_SENSITIVITY_HIGH)
-                                .prefixPaddingMs(100)
-                                .silenceDurationMs(500)
+                                .startOfSpeechSensitivity(StartSensitivity.Known.START_SENSITIVITY_LOW)
+                                .endOfSpeechSensitivity(EndSensitivity.Known.END_SENSITIVITY_LOW)
+                                .prefixPaddingMs(150)
+                                .silenceDurationMs(1000)
                         )
                 )
-                .build()
+
+            if (mode == LiveTalkMode.WAKE_WORD) {
+                cfgBuilder.proactivity(ProactivityConfig.builder().proactiveAudio(true))
+            }
+
+            return cfgBuilder.build()
         }
 
         fun connectInitial(): Result<Unit> {
@@ -848,6 +867,19 @@ object LiveVoiceChatManager {
                         )
                         return@launch
                     }
+
+                    // 5. 1セッションの上限額キャップ到達で自動終了（コスト暴走防止）
+                    if (maxCostJpy > 0) {
+                        val currentJpy = snapshot().estimatedCostUsd * JPY_PER_USD
+                        if (currentJpy >= maxCostJpy.toDouble()) {
+                            stopSession(
+                                guildId = guildId,
+                                reason = "1セッションの上限額（約${maxCostJpy}円）に到達したため、コスト保護のためリアルタイムAI会話を自動終了しました。",
+                                notify = true,
+                            )
+                            return@launch
+                        }
+                    }
                 }
             }
         }
@@ -860,25 +892,56 @@ object LiveVoiceChatManager {
             if (userAudio.user.isBot) return
             val pcm = userAudio.getAudioData(1.0)
             val rms = computeRms16Be(pcm)
-            if (rms >= DEFAULT_VAD_RMS_THRESHOLD) {
+            val threshold = if (sendHandler.isSpeaking()) {
+                DEFAULT_VAD_RMS_THRESHOLD * ECHO_GUARD_RMS_MULTIPLIER
+            } else {
+                DEFAULT_VAD_RMS_THRESHOLD
+            }
+            if (rms >= threshold) {
                 val now = System.currentTimeMillis()
-                lastVoicedAtMs.set(now)
                 lastActivityAtMs.set(now)
                 emptyVcSinceMs.set(0L)
-                isSpeakingToApi.set(true)
+                if (isSpeakingToApi.get()) {
+                    lastVoicedAtMs.set(now)
+                } else {
+                    val streak = consecutiveVoicedFrames.incrementAndGet()
+                    if (streak >= VAD_MIN_CONSECUTIVE_FRAMES) {
+                        lastVoicedAtMs.set(now)
+                        if (isSpeakingToApi.compareAndSet(false, true)) {
+                            // 語頭欠けを防ぐため直前160ms分のリングバッファを先頭へ流し込む
+                            synchronized(sendBufLock) {
+                                for (pre in preRollRing) {
+                                    sendPcm16kBuf.write(pre)
+                                }
+                                preRollRing.clear()
+                            }
+                        }
+                    }
+                }
+            } else if (!isSpeakingToApi.get()) {
+                consecutiveVoicedFrames.set(0L)
             }
         }
 
         override fun handleCombinedAudio(combinedAudio: CombinedAudio) {
             if (closed.get() || muted.get()) return
-            // クライアント側 VAD で有音発話中（＋末尾650ms）のみ 16kHz PCM を送信する（無音時は0バイト送信）
-            if (!isSpeakingToApi.get()) return
-            val now = System.currentTimeMillis()
-            if ((now - lastVoicedAtMs.get()) > VAD_TAIL_MILLIS) return
-
             val pcm48k = combinedAudio.getAudioData(1.0)
             val pcm16k = downsample48kStereoBeTo16kMonoLe(pcm48k)
             if (pcm16k.isEmpty()) return
+
+            // 発話開始前は直近160msだけローカル保持し、Geminiへは一切送信しない（無音0トークン）
+            if (!isSpeakingToApi.get()) {
+                synchronized(sendBufLock) {
+                    if (preRollRing.size >= VAD_PREROLL_FRAMES) {
+                        preRollRing.removeFirst()
+                    }
+                    preRollRing.addLast(pcm16k)
+                }
+                return
+            }
+
+            val now = System.currentTimeMillis()
+            if ((now - lastVoicedAtMs.get()) > VAD_TAIL_MILLIS) return
 
             val toSend: ByteArray? = synchronized(sendBufLock) {
                 sendPcm16kBuf.write(pcm16k)
@@ -896,6 +959,7 @@ object LiveVoiceChatManager {
         }
 
         private fun flushSendBufferAndEndStream() {
+            consecutiveVoicedFrames.set(0L)
             val remaining = synchronized(sendBufLock) {
                 if (sendPcm16kBuf.size() > 0) {
                     val b = sendPcm16kBuf.toByteArray()
