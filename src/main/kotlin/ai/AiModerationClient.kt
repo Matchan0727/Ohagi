@@ -58,6 +58,7 @@ data class ModerationEvaluationRequest(
     val taskType: AiTaskType = AiTaskType.MODERATION,
     val overrideModel: String? = null,
     val overrideThinkingLevel: String? = null,
+    val guildId: String? = null,
 )
 
 @Serializable
@@ -142,6 +143,7 @@ data class AppealReviewRequest(
     val advocateDisplayName: String? = null,
     val overrideModel: String? = null,
     val overrideThinkingLevel: String? = null,
+    val guildId: String? = null,
 )
 
 @Serializable
@@ -224,6 +226,7 @@ data class ChatRequest(
     val history: List<ChatHistoryMessage> = emptyList(),
     val overrideModel: String? = null,
     val overrideThinkingLevel: String? = null,
+    val guildId: String? = null,
 )
 
 interface AiModerationClient {

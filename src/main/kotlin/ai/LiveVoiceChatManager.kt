@@ -21,6 +21,8 @@ import com.google.genai.types.SpeechConfig
 import com.google.genai.types.StartSensitivity
 import com.google.genai.types.ThinkingConfig
 import com.google.genai.types.VoiceConfig
+import jp.simplespace.aiUsageService
+import jp.simplespace.db.AiModelPricing
 import jp.simplespace.db.AiTaskType
 import jp.simplespace.db.FeatureKey
 import jp.simplespace.discord.OhagiBot
@@ -70,6 +72,7 @@ data class LiveSessionSnapshot(
     val model: String,
     val thinkingLevel: String,
     val voiceName: String,
+    val customPersona: String?,
     val mode: LiveTalkMode,
     val muted: Boolean,
     val startedAtMs: Long,
@@ -78,6 +81,11 @@ data class LiveSessionSnapshot(
     val sentAudioSeconds: Double,
     val receivedAudioSeconds: Double,
     val turnCount: Long,
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val thinkingTokens: Long,
+    val cachedTokens: Long,
+    val isActualTokenCount: Boolean,
     val estimatedCostUsd: Double,
     val reconnectCount: Int,
 )
@@ -128,6 +136,8 @@ object LiveVoiceChatManager {
     fun isActive(guildId: String): Boolean = sessions.containsKey(guildId)
 
     fun getSnapshot(guildId: String): LiveSessionSnapshot? = sessions[guildId]?.snapshot()
+
+    fun listActiveSnapshots(): List<LiveSessionSnapshot> = sessions.values.map { it.snapshot() }
 
     fun resolveLiveModel(guildId: String? = null): String {
         val dbModel = guildId?.let { watchAiService.getTaskConfig(it, AiTaskType.LIVE_CHAT)?.modelName }
@@ -297,6 +307,26 @@ object LiveVoiceChatManager {
         val session = sessions.remove(guildId) ?: return null
         val snap = session.snapshot()
         session.shutdown(forceDisconnectVc = forceDisconnectVc, keepVcConnected = keepVcConnected)
+        runCatching {
+            val elapsedSec = ((System.currentTimeMillis() - snap.startedAtMs) / 1000L).coerceAtLeast(0L)
+            if (snap.inputTokens > 0L || snap.outputTokens > 0L || snap.sentAudioSeconds > 0.0 || snap.receivedAudioSeconds > 0.0) {
+                val srcTag = if (snap.isActualTokenCount) "実測" else "概算"
+                aiUsageService.recordUsage(
+                    guildId = guildId,
+                    taskType = AiTaskType.LIVE_CHAT.name,
+                    modelName = snap.model,
+                    thinkingLevel = snap.thinkingLevel,
+                    inputTokens = snap.inputTokens,
+                    outputTokens = snap.outputTokens,
+                    thinkingTokens = snap.thinkingTokens,
+                    cachedTokens = snap.cachedTokens,
+                    estimatedCostUsd = snap.estimatedCostUsd,
+                    note = "VC:#${snap.voiceChannelName} [$srcTag] (${elapsedSec / 60}m${elapsedSec % 60}s / ${snap.turnCount}turns / 音声${String.format(Locale.US, "%.0f", snap.sentAudioSeconds)}s→${String.format(Locale.US, "%.0f", snap.receivedAudioSeconds)}s)",
+                )
+            }
+        }.onFailure {
+            OhagiBot.logger.debug("Live API使用履歴のDB記録をスキップしました: {}", it.message)
+        }
         OhagiBot.logger.info(
             "Gemini Live VC会話セッションを終了しました: guild={}, reason={}, keepVc={}, sentSec={}, recvSec={}, estUsd={}",
             guildId,
@@ -312,16 +342,34 @@ object LiveVoiceChatManager {
         return snap
     }
 
-    suspend fun changeVoice(guildId: String, newVoiceName: String): Result<LiveSessionSnapshot> {
+    suspend fun updateSessionStyle(
+        guildId: String,
+        newVoiceName: String? = null,
+        newPersona: String? = null,
+        clearPersona: Boolean = false,
+    ): Result<LiveSessionSnapshot> {
         val session = sessions[guildId]
             ?: return Result.failure(IllegalStateException("現在リアルタイムAI会話セッションは稼働していません。"))
-        val safeVoice = SUPPORTED_VOICES.firstOrNull { it.equals(newVoiceName.trim(), ignoreCase = true) }
-            ?: return Result.failure(IllegalArgumentException("未対応のボイス名です: `$newVoiceName`（利用可能: ${SUPPORTED_VOICES.joinToString(", ")}）"))
-        if (session.voiceName.equals(safeVoice, ignoreCase = true)) {
+        val targetVoice = if (!newVoiceName.isNullOrBlank()) {
+            SUPPORTED_VOICES.firstOrNull { it.equals(newVoiceName.trim(), ignoreCase = true) }
+                ?: return Result.failure(IllegalArgumentException("未対応のボイス名です: `$newVoiceName`（利用可能: ${SUPPORTED_VOICES.joinToString(", ")}）"))
+        } else {
+            session.voiceName
+        }
+        val updatePersona = clearPersona || newPersona != null
+        val targetPersona = when {
+            clearPersona -> null
+            newPersona != null -> newPersona.trim().take(300).takeIf { it.isNotEmpty() }
+            else -> session.customPersona
+        }
+        if (targetVoice.equals(session.voiceName, ignoreCase = true) && (!updatePersona || targetPersona == session.customPersona)) {
             return Result.success(session.snapshot())
         }
-        return session.switchVoice(safeVoice)
+        return session.switchStyle(targetVoice, targetPersona, updatePersona)
     }
+
+    suspend fun changeVoice(guildId: String, newVoiceName: String): Result<LiveSessionSnapshot> =
+        updateSessionStyle(guildId = guildId, newVoiceName = newVoiceName)
 
     fun setMuted(guildId: String, muted: Boolean): LiveSessionSnapshot? {
         val session = sessions[guildId] ?: return null
@@ -372,7 +420,8 @@ object LiveVoiceChatManager {
         var voiceName: String,
         val mode: LiveTalkMode,
         val idleTimeoutMinutes: Int,
-        private val customPersona: String?,
+        @Volatile
+        var customPersona: String?,
         private val joinedByLive: Boolean,
         private val client: Client,
     ) : AudioReceiveHandler {
@@ -390,6 +439,11 @@ object LiveVoiceChatManager {
         private val sentAudioBytes = AtomicLong(0L)
         private val receivedAudioBytes = AtomicLong(0L)
         private val turnCount = AtomicLong(0L)
+        private val actualPromptTokens = AtomicLong(0L)
+        private val actualResponseTokens = AtomicLong(0L)
+        private val actualThoughtsTokens = AtomicLong(0L)
+        private val actualCachedTokens = AtomicLong(0L)
+        private val hasActualUsageMetadata = AtomicBoolean(false)
 
         @Volatile
         private var asyncSession: AsyncSession? = null
@@ -435,12 +489,33 @@ object LiveVoiceChatManager {
             val sentSec = sentAudioBytes.get() / 32_000.0
             val recvSec = receivedAudioBytes.get() / 48_000.0
             val turns = turnCount.get().coerceAtLeast(1L)
-            // 累積コンテキスト再処理（圧縮後の平均履歴係数を控えめに見積もり）を含めた概算コスト
-            val avgContextFactor = 1.0 + (turns.coerceAtMost(12L) * 0.15)
-            val inputTokens = sentSec * AUDIO_TOKENS_PER_SEC * avgContextFactor
-            val outputTokens = recvSec * AUDIO_TOKENS_PER_SEC
-            val estUsd = (inputTokens / 1_000_000.0) * INPUT_AUDIO_USD_PER_MILLION +
-                (outputTokens / 1_000_000.0) * OUTPUT_AUDIO_USD_PER_MILLION
+            val useActual = hasActualUsageMetadata.get()
+            val inputTokens: Long
+            val outputTokens: Long
+            val thinkingTokens: Long
+            val cachedTokens: Long
+            val estUsd: Double
+            if (useActual) {
+                inputTokens = actualPromptTokens.get()
+                outputTokens = actualResponseTokens.get()
+                thinkingTokens = actualThoughtsTokens.get()
+                cachedTokens = actualCachedTokens.get()
+                estUsd = AiModelPricing.estimateCostUsd(
+                    modelName = model,
+                    inputTokens = inputTokens,
+                    outputTokens = outputTokens,
+                    thinkingTokens = thinkingTokens,
+                    cachedTokens = cachedTokens,
+                )
+            } else {
+                val avgContextFactor = 1.0 + (turns.coerceAtMost(12L) * 0.15)
+                inputTokens = (sentSec * AUDIO_TOKENS_PER_SEC * avgContextFactor).toLong()
+                outputTokens = (recvSec * AUDIO_TOKENS_PER_SEC).toLong()
+                thinkingTokens = 0L
+                cachedTokens = 0L
+                estUsd = (inputTokens / 1_000_000.0) * INPUT_AUDIO_USD_PER_MILLION +
+                    (outputTokens / 1_000_000.0) * OUTPUT_AUDIO_USD_PER_MILLION
+            }
 
             return LiveSessionSnapshot(
                 guildId = guildId,
@@ -449,6 +524,7 @@ object LiveVoiceChatManager {
                 model = model,
                 thinkingLevel = thinkingLevel,
                 voiceName = voiceName,
+                customPersona = customPersona,
                 mode = mode,
                 muted = muted.get(),
                 startedAtMs = startedAtMs,
@@ -457,6 +533,11 @@ object LiveVoiceChatManager {
                 sentAudioSeconds = sentSec,
                 receivedAudioSeconds = recvSec,
                 turnCount = turnCount.get(),
+                inputTokens = inputTokens,
+                outputTokens = outputTokens,
+                thinkingTokens = thinkingTokens,
+                cachedTokens = cachedTokens,
+                isActualTokenCount = useActual,
                 estimatedCostUsd = estUsd,
                 reconnectCount = reconnectCount,
             )
@@ -533,7 +614,11 @@ object LiveVoiceChatManager {
             }
         }
 
-        suspend fun switchVoice(newVoice: String): Result<LiveSessionSnapshot> = withContext(Dispatchers.IO) {
+        suspend fun switchStyle(
+            newVoice: String,
+            newPersona: String?,
+            personaChanged: Boolean,
+        ): Result<LiveSessionSnapshot> = withContext(Dispatchers.IO) {
             if (closed.get()) {
                 return@withContext Result.failure(IllegalStateException("セッションはすでに終了しています。"))
             }
@@ -541,8 +626,12 @@ object LiveVoiceChatManager {
                 return@withContext Result.failure(IllegalStateException("現在セッションの再接続処理中です。数秒後にもう一度お試しください。"))
             }
             val prevVoice = voiceName
+            val prevPersona = customPersona
             try {
                 voiceName = newVoice
+                if (personaChanged) {
+                    customPersona = newPersona
+                }
                 sendHandler.clear()
                 val old = asyncSession
                 asyncSession = null
@@ -551,14 +640,14 @@ object LiveVoiceChatManager {
                     return@withContext Result.failure(IllegalStateException("セッションが終了されました。"))
                 }
 
-                // まず会話記憶を保持したまま再接続を試行し、サーバー側が再開ハンドルでの声変更を拒否した場合は新規接続へフォールバック
+                // まず会話記憶を保持したまま再接続を試行し、サーバー側が再開ハンドルでの設定変更を拒否した場合は新規接続へフォールバック
                 val next = runCatching {
                     val cfg = buildConnectConfig(resumptionHandle)
                     client.async.live.connect(model, cfg).get(20, TimeUnit.SECONDS)
                 }.recoverCatching { firstErr ->
                     if (!resumptionHandle.isNullOrBlank()) {
                         OhagiBot.logger.info(
-                            "ボイス変更時のセッション再開が拒否されたため新規セッションで再接続します: guild={}, voice={}, err={}",
+                            "ボイス/ペルソナ変更時のセッション再開が拒否されたため新規セッションで再接続します: guild={}, voice={}, err={}",
                             guildId,
                             newVoice,
                             firstErr.message,
@@ -579,23 +668,25 @@ object LiveVoiceChatManager {
                 reconnectCount++
                 lastActivityAtMs.set(System.currentTimeMillis())
                 OhagiBot.logger.info(
-                    "Gemini Live ボイスを切り替えました: guild={}, {} -> {}",
+                    "Gemini Live スタイルを切り替えました: guild={}, voice={}->{}, personaChanged={}",
                     guildId,
                     prevVoice,
                     newVoice,
+                    personaChanged,
                 )
                 next.receive { message -> handleServerMessage(message) }
                     .exceptionally { err ->
                         if (!closed.get()) {
-                            OhagiBot.logger.warn("Gemini Live ボイス変更後の受信切断: guild={}, err={}", guildId, err.message)
-                            scheduleReconnect("post_voice_switch_closed")
+                            OhagiBot.logger.warn("Gemini Live スタイル変更後の受信切断: guild={}, err={}", guildId, err.message)
+                            scheduleReconnect("post_style_switch_closed")
                         }
                         null
                     }
                 Result.success(snapshot())
             } catch (e: Exception) {
                 voiceName = prevVoice
-                OhagiBot.logger.error("Gemini Live ボイス変更に失敗しました: guild={}, targetVoice={}", guildId, newVoice, e)
+                customPersona = prevPersona
+                OhagiBot.logger.error("Gemini Live スタイル変更に失敗しました: guild={}, targetVoice={}", guildId, newVoice, e)
                 Result.failure(e)
             } finally {
                 reconnecting.set(false)
@@ -651,6 +742,20 @@ object LiveVoiceChatManager {
 
         private fun handleServerMessage(message: LiveServerMessage) {
             if (closed.get()) return
+
+            message.usageMetadata().ifPresent { u ->
+                val prompt = u.promptTokenCount().orElse(0).toLong()
+                val resp = u.responseTokenCount().orElse(0).toLong()
+                val thoughts = u.thoughtsTokenCount().orElse(0).toLong()
+                val cached = u.cachedContentTokenCount().orElse(0).toLong()
+                if (prompt > 0L || resp > 0L || thoughts > 0L) {
+                    hasActualUsageMetadata.set(true)
+                    actualPromptTokens.addAndGet(prompt)
+                    actualResponseTokens.addAndGet(resp)
+                    actualThoughtsTokens.addAndGet(thoughts)
+                    actualCachedTokens.addAndGet(cached)
+                }
+            }
 
             message.sessionResumptionUpdate().ifPresent { update ->
                 update.newHandle().ifPresent { h ->

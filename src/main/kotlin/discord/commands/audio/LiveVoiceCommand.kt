@@ -157,10 +157,12 @@ private class LiveStopSub : SlashCommand() {
                     return@launch
                 }
                 val elapsedSec = ((System.currentTimeMillis() - snap.startedAtMs) / 1000L).coerceAtLeast(0L)
+                val tokenTag = if (snap.isActualTokenCount) "実測トークン" else "音声秒数概算"
                 val body = buildString {
                     append("<#${snap.voiceChannelId}> に接続したまま、**リアルタイムAI会話セッションを完全に終了**しました（API接続・課金停止済み）。\n\n")
                     append("- **接続時間**: `${elapsedSec / 60}分${elapsedSec % 60}秒` | **会話ターン**: `${snap.turnCount}回`\n")
                     append("- **送信音声（VAD後）**: `${String.format(Locale.US, "%.1f", snap.sentAudioSeconds)}秒` | **Bot発声**: `${String.format(Locale.US, "%.1f", snap.receivedAudioSeconds)}秒`\n")
+                    append("- **トークン ($tokenTag)**: 入力 `${snap.inputTokens}` / 出力 `${snap.outputTokens}`" + (if (snap.thinkingTokens > 0L) " / 思考 `${snap.thinkingTokens}`" else "") + "\n")
                     append("- **概算コスト**: **${LiveVoiceChatManager.formatCostJpy(snap.estimatedCostUsd)}**\n")
                     append("-# 再開したいときは `/live join`、VCから退出させたいときは `/bye` を実行してください。")
                 }
@@ -175,10 +177,14 @@ private class LiveStopSub : SlashCommand() {
 private class LiveVoiceSub : SlashCommand() {
     init {
         name = "voice"
-        help = "リアルタイムAI会話中にBotのボイス（声プリセット）を切り替えます。"
-        val voiceOpt = OptionData(OptionType.STRING, "voice", "変更先のボイス名", true)
+        help = "リアルタイムAI会話中にBotのボイス（声）やペルソナ（話し方・キャラ指示）を変更します。"
+        val voiceOpt = OptionData(OptionType.STRING, "voice", "変更先のボイス名（省略可）", false)
         LiveVoiceChatManager.SUPPORTED_VOICES.forEach { v -> voiceOpt.addChoice(v, v) }
-        options = listOf(voiceOpt)
+        options = listOf(
+            voiceOpt,
+            OptionData(OptionType.STRING, "persona", "新しい話し方・キャラクター指示（省略可）", false),
+            OptionData(OptionType.BOOLEAN, "clear_persona", "true で設定中のペルソナ指示をクリアして標準に戻す", false),
+        )
     }
 
     override fun execute(event: SlashCommandEvent) {
@@ -187,22 +193,39 @@ private class LiveVoiceSub : SlashCommand() {
             replyEph(event, "未稼働", "現在リアルタイムAI会話セッションは稼働していません。先に `/live join` で開始してください。", Color.GRAY)
             return
         }
-        val newVoice = event.optString("voice")?.trim() ?: return
+        val newVoice = event.optString("voice")?.trim()?.takeIf { it.isNotEmpty() }
+        val newPersona = event.optString("persona")?.trim()?.take(300)
+        val clearPersona = event.getOption("clear_persona")?.asBoolean ?: false
+        if (newVoice == null && newPersona == null && !clearPersona) {
+            replyEph(event, "入力エラー", "`voice`、`persona`、`clear_persona` のいずれかを指定してください。", Color.ORANGE)
+            return
+        }
+
         event.deferReply(false).queue { hook ->
             OhagiBot.scope.launch {
-                val res = LiveVoiceChatManager.changeVoice(guild.id, newVoice)
+                val res = LiveVoiceChatManager.updateSessionStyle(
+                    guildId = guild.id,
+                    newVoiceName = newVoice,
+                    newPersona = newPersona,
+                    clearPersona = clearPersona,
+                )
                 res.onSuccess { snap ->
+                    val desc = buildString {
+                        append("<#${snap.voiceChannelId}> のリアルタイムAI会話設定を切り替えました！そのまま続けて話しかけてください。\n\n")
+                        append("- **ボイス**: `${snap.voiceName}`\n")
+                        append("- **ペルソナ**: ${snap.customPersona ?: "標準（未設定）"}")
+                    }
                     hook.editOriginalComponents(
                         simpleTitleAndDescriptionContainer(
-                            "🗣️ ボイスを変更しました",
-                            "<#${snap.voiceChannelId}> のリアルタイムAI会話のボイスを **`${snap.voiceName}`** に切り替えました！そのまま続けて話しかけてください。",
+                            "🗣️ ボイス・ペルソナを更新しました",
+                            desc,
                             Color(0x2E, 0xCC, 0x71),
                         )
                     ).useComponentsV2().queue()
                 }.onFailure { err ->
                     hook.editOriginalComponents(
                         simpleTitleAndDescriptionContainer(
-                            "ボイスを変更できませんでした",
+                            "変更できませんでした",
                             "理由: `${err.message ?: err.javaClass.simpleName}`",
                             Color.RED,
                         )
@@ -240,10 +263,12 @@ private class LiveLeaveSub : SlashCommand() {
                     return@launch
                 }
                 val elapsedSec = ((System.currentTimeMillis() - snap.startedAtMs) / 1000L).coerceAtLeast(0L)
+                val tokenTag = if (snap.isActualTokenCount) "実測トークン" else "音声秒数概算"
                 val body = buildString {
                     append("<#${snap.voiceChannelId}> のリアルタイムAI会話を終了しました。\n\n")
                     append("- **接続時間**: `${elapsedSec / 60}分${elapsedSec % 60}秒` | **会話ターン**: `${snap.turnCount}回`\n")
                     append("- **送信音声（VAD後）**: `${String.format(Locale.US, "%.1f", snap.sentAudioSeconds)}秒` | **Bot発声**: `${String.format(Locale.US, "%.1f", snap.receivedAudioSeconds)}秒`\n")
+                    append("- **トークン ($tokenTag)**: 入力 `${snap.inputTokens}` / 出力 `${snap.outputTokens}`" + (if (snap.thinkingTokens > 0L) " / 思考 `${snap.thinkingTokens}`" else "") + "\n")
                     append("- **概算コスト**: **${LiveVoiceChatManager.formatCostJpy(snap.estimatedCostUsd)}**")
                 }
                 hook.editOriginalComponents(
@@ -273,8 +298,13 @@ private class LiveStatusSub : SlashCommand() {
         val body = buildString {
             append("- **状態**: $stateBadge（VC: <#${snap.voiceChannelId}>）\n")
             append("- **モデル / 思考量 / 声**: `${snap.model}` / `${snap.thinkingLevel}` / `${snap.voiceName}` | **モード**: ${snap.mode.displayName}\n")
+            if (!snap.customPersona.isNullOrBlank()) {
+                append("- **ペルソナ**: ${snap.customPersona}\n")
+            }
             append("- **経過時間**: `${elapsedSec / 60}分${elapsedSec % 60}秒` | **無音自動終了まで残り**: 約`${snap.remainingIdleSeconds / 60}分${snap.remainingIdleSeconds % 60}秒`\n")
+            val tokenTag = if (snap.isActualTokenCount) "実測" else "概算"
             append("- **送信音声（VAD後）**: `${String.format(Locale.US, "%.1f", snap.sentAudioSeconds)}秒` | **Bot発声**: `${String.format(Locale.US, "%.1f", snap.receivedAudioSeconds)}秒` | **ターン**: `${snap.turnCount}回`\n")
+            append("- **トークン ($tokenTag)**: 入力 `${snap.inputTokens}` / 出力 `${snap.outputTokens}`" + (if (snap.thinkingTokens > 0L) " / 思考 `${snap.thinkingTokens}`" else "") + "\n")
             append("- **自動再接続回数**: `${snap.reconnectCount}回`\n")
             append("- **概算コスト（現セッション）**: **${LiveVoiceChatManager.formatCostJpy(snap.estimatedCostUsd)}**")
         }

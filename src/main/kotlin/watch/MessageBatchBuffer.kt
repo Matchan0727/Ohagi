@@ -742,6 +742,7 @@ class MessageBatchBuffer(
             spamMetricsSummary = spamSummary,
             overrideModel = taskCfg?.modelName,
             overrideThinkingLevel = taskCfg?.thinkingLevel,
+            guildId = guild.id,
         )
 
         val (result, rawJson) = aiClient.evaluate(evalReq) ?: return
@@ -907,6 +908,7 @@ class MessageBatchBuffer(
             triggerNote = "メンバーからのオンデマンド評価リクエストです（実際の処罰には影響しません）。サーバールールと会話文脈に基づき通常どおり判定してください。",
             overrideModel = taskCfg?.modelName,
             overrideThinkingLevel = taskCfg?.thinkingLevel,
+            guildId = guild.id,
         )
 
         val (result, _) = aiClient.evaluate(evalReq) ?: return null

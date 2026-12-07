@@ -3,11 +3,13 @@ package jp.simplespace.ai
 import com.google.genai.Client
 import com.google.genai.types.Content
 import com.google.genai.types.GenerateContentConfig
+import com.google.genai.types.GenerateContentResponse
 import com.google.genai.types.Part
 import com.google.genai.types.Schema
 import com.google.genai.types.ThinkingConfig
 import com.google.genai.types.Type
 import io.ktor.server.config.ApplicationConfig
+import jp.simplespace.aiUsageService
 import jp.simplespace.db.AiTaskType
 import jp.simplespace.discord.OhagiBot
 import kotlinx.coroutines.Dispatchers
@@ -260,6 +262,13 @@ class GeminiModerationClient(
         return withContext(Dispatchers.IO) {
             runCatching {
                 val response = activeClient.models.generateContent(runtime.model, userContent, config)
+                recordResponseUsage(
+                    response = response,
+                    guildId = request.guildId,
+                    task = request.taskType,
+                    runtime = runtime,
+                    note = "${request.guildName} / #${request.channelName}".take(180),
+                )
                 val rawText = response.text()?.trim()
                 if (rawText.isNullOrEmpty()) {
                     OhagiBot.logger.warn("Gemini API から空レスポンスが返りました (model={})", runtime.model)
@@ -324,6 +333,13 @@ class GeminiModerationClient(
         return withContext(Dispatchers.IO) {
             runCatching {
                 val response = activeClient.models.generateContent(runtime.model, promptText, config)
+                recordResponseUsage(
+                    response = response,
+                    guildId = request.guildId,
+                    task = AiTaskType.CHAT,
+                    runtime = runtime,
+                    note = "${request.guildName} / #${request.channelName}".take(180),
+                )
                 response.text()?.trim()?.takeIf { it.isNotEmpty() }
             }.onFailure {
                 OhagiBot.logger.error(
@@ -410,6 +426,13 @@ class GeminiModerationClient(
         return withContext(Dispatchers.IO) {
             runCatching {
                 val response = activeClient.models.generateContent(runtime.model, userPrompt, config)
+                recordResponseUsage(
+                    response = response,
+                    guildId = request.guildId,
+                    task = AiTaskType.APPEAL,
+                    runtime = runtime,
+                    note = "${request.guildName} / #${request.channelName}".take(180),
+                )
                 val rawText = response.text()?.trim()
                 if (rawText.isNullOrEmpty()) {
                     OhagiBot.logger.warn("Gemini API 異議審査から空レスポンスが返りました (model={})", runtime.model)
@@ -425,6 +448,35 @@ class GeminiModerationClient(
                     it,
                 )
             }.getOrNull()
+        }
+    }
+
+    private fun recordResponseUsage(
+        response: GenerateContentResponse,
+        guildId: String?,
+        task: AiTaskType,
+        runtime: AiTaskRuntimeConfig,
+        note: String?,
+    ) {
+        runCatching {
+            val usage = response.usageMetadata().orElse(null)
+            val inputTokens = usage?.promptTokenCount()?.orElse(0)?.toLong() ?: 0L
+            val outputTokens = usage?.candidatesTokenCount()?.orElse(0)?.toLong() ?: 0L
+            val thinkingTokens = usage?.thoughtsTokenCount()?.orElse(0)?.toLong() ?: 0L
+            val cachedTokens = usage?.cachedContentTokenCount()?.orElse(0)?.toLong() ?: 0L
+            aiUsageService.recordUsage(
+                guildId = guildId,
+                taskType = task.name,
+                modelName = runtime.model,
+                thinkingLevel = runtime.thinkingLevel,
+                inputTokens = inputTokens,
+                outputTokens = outputTokens,
+                thinkingTokens = thinkingTokens,
+                cachedTokens = cachedTokens,
+                note = note,
+            )
+        }.onFailure {
+            OhagiBot.logger.debug("API使用履歴のDB記録をスキップしました: {}", it.message)
         }
     }
 

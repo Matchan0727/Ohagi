@@ -535,6 +535,7 @@ object WatchVoiceMonitor {
             taskType = AiTaskType.VC_MODERATION,
             overrideModel = taskCfg?.modelName,
             overrideThinkingLevel = taskCfg?.thinkingLevel,
+            guildId = guild.id,
         )
 
         OhagiBot.logger.info(

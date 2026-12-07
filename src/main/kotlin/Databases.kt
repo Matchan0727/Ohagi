@@ -7,6 +7,7 @@ import io.ktor.server.plugins.contentnegotiation.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import jp.simplespace.db.AiUsageService
 import jp.simplespace.db.CalendarService
 import jp.simplespace.db.CommandPermissionService
 import jp.simplespace.db.ExposedUser
@@ -28,6 +29,7 @@ lateinit var watchConfigService: WatchConfigService
 lateinit var watchCycleService: WatchCycleService
 lateinit var watchVoteTicketService: WatchVoteTicketService
 lateinit var watchAiService: WatchAiService
+lateinit var aiUsageService: AiUsageService
 
 fun Application.configureDatabases() {
     val config = environment.config.config("db")
@@ -46,6 +48,7 @@ fun Application.configureDatabases() {
     watchCycleService = WatchCycleService(database)
     watchVoteTicketService = WatchVoteTicketService(database)
     watchAiService = WatchAiService(database)
+    aiUsageService = AiUsageService(database)
     routing {
         // Create user
         post("/users") {
