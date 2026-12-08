@@ -26,8 +26,8 @@ object WatchMentionHelper {
     fun parsePolicy(mentionText: String?): ParsedMentionPolicy {
         val cleaned = mentionText?.trim()?.takeIf { it.isNotEmpty() }
             ?: return ParsedMentionPolicy(null, false, false, emptyList(), emptyList())
-        val allowEveryone = cleaned.contains("@everyone")
-        val allowHere = cleaned.contains("@here")
+        val allowEveryone = cleaned.contains("@everyone", ignoreCase = true)
+        val allowHere = cleaned.contains("@here", ignoreCase = true)
         val roleIds = ROLE_MENTION_REGEX.findAll(cleaned).map { it.groupValues[1] }.distinct().toList()
         val userIds = USER_MENTION_REGEX.findAll(cleaned).map { it.groupValues[1] }.distinct().toList()
         return ParsedMentionPolicy(
@@ -56,8 +56,12 @@ object WatchMentionHelper {
         allowAllUserMentions: Boolean = false,
     ): MessageCreateAction {
         val types = mutableSetOf<Message.MentionType>()
-        if (policy.allowEveryone) types += Message.MentionType.EVERYONE
-        if (policy.allowHere) types += Message.MentionType.HERE
+        // JDA の AllowedMentionsData は EVERYONE と HERE の両方が含まれている場合のみ
+        // Discord API の allowed_mentions.parse に "everyone" を出力するため、どちらか一方でも両方付与する
+        if (policy.allowEveryone || policy.allowHere) {
+            types += Message.MentionType.EVERYONE
+            types += Message.MentionType.HERE
+        }
         if (allowAllUserMentions) types += Message.MentionType.USER
 
         action.setAllowedMentions(types)

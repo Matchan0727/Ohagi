@@ -63,6 +63,7 @@ class WatchCommand : SlashCommand() {
             WatchConfigMentionSub(),
             WatchConfigPrefilterSub(),
             WatchConfigVcSub(),
+            WatchConfigReactionSub(),
             // score グループ
             WatchScoreAdjustSub(),
             // ai グループ
@@ -1000,6 +1001,116 @@ private class WatchConfigVcSub : SlashCommand() {
             body,
             if (hasChange) Color(0x2E, 0xCC, 0x71) else Color(0x36, 0xB8, 0xFA),
         )
+    }
+}
+
+private class WatchConfigReactionSub : SlashCommand() {
+    init {
+        name = "reaction"
+        help = "違反に該当したメッセージへBotが付けるリアクション絵文字（違反度別）を設定・確認します。"
+        subcommandGroup = configGroup()
+        options = listOf(
+            OptionData(OptionType.BOOLEAN, "enabled", "違反メッセージへの自動リアクションを有効にするか（デフォルト false）", false),
+            OptionData(OptionType.STRING, "low_emoji", "軽度違反の絵文字（例: ⚠️ やカスタム絵文字、`none` で無効化）", false),
+            OptionData(OptionType.STRING, "medium_emoji", "中度違反の絵文字（例: 🚨 やカスタム絵文字、`none` で無効化）", false),
+            OptionData(OptionType.STRING, "high_emoji", "重度違反の絵文字（例: 💀 やカスタム絵文字、`none` で無効化）", false),
+            OptionData(OptionType.NUMBER, "medium_threshold", "中度とみなす違反度しきい値（%、デフォルト 6.0）", false)
+                .setRequiredRange(0.1, 100.0),
+            OptionData(OptionType.NUMBER, "high_threshold", "重度とみなす違反度しきい値（%、デフォルト 13.0）", false)
+                .setRequiredRange(0.1, 100.0),
+            OptionData(OptionType.BOOLEAN, "reset", "true で絵文字としきい値をデフォルト設定へ戻す", false),
+        )
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        guild!!
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val reset = event.getOption("reset")?.asBoolean ?: false
+        if (reset) {
+            val defaults = watchConfigService.resetViolationReactionConfig(guild.id)
+            replyEph(event, "♻️ 違反リアクション設定をデフォルトへ戻しました", formatConfig(defaults), Color(0x2E, 0xCC, 0x71))
+            return
+        }
+
+        val enabledOpt = event.getOption("enabled")?.asBoolean
+        val lowRaw = event.optString("low_emoji")?.trim()
+        val medRaw = event.optString("medium_emoji")?.trim()
+        val highRaw = event.optString("high_emoji")?.trim()
+        val medThOpt = event.getOption("medium_threshold")?.asDouble?.let { kotlin.math.round(it * 10.0) / 10.0 }
+        val highThOpt = event.getOption("high_threshold")?.asDouble?.let { kotlin.math.round(it * 10.0) / 10.0 }
+
+        val hasChange = enabledOpt != null || lowRaw != null || medRaw != null || highRaw != null || medThOpt != null || highThOpt != null
+        if (!hasChange) {
+            val cur = watchConfigService.getViolationReactionConfig(guild.id)
+            replyEph(event, "💬 違反メッセージ リアクション設定", formatConfig(cur), Color(0x36, 0xB8, 0xFA))
+            return
+        }
+
+        fun parseEmojiOption(label: String, raw: String?): Pair<Boolean, String?>? {
+            if (raw == null) return false to null
+            if (raw.equals("none", ignoreCase = true) || raw.equals("off", ignoreCase = true) || raw == "なし") {
+                return true to null
+            }
+            val parsed = runCatching { net.dv8tion.jda.api.entities.emoji.Emoji.fromFormatted(raw) }.getOrNull()
+            if (parsed == null || parsed.formatted.isBlank()) {
+                replyEph(
+                    event,
+                    "入力エラー",
+                    "`$label` に有効な絵文字を指定してください（例: `⚠️`、`:custom:` の場合は `<:name:id>`、`none` で無効化）。",
+                    Color.RED,
+                )
+                return null
+            }
+            return true to parsed.formatted
+        }
+
+        val lowParsed = parseEmojiOption("low_emoji", lowRaw) ?: return
+        val medParsed = parseEmojiOption("medium_emoji", medRaw) ?: return
+        val highParsed = parseEmojiOption("high_emoji", highRaw) ?: return
+
+        val current = watchConfigService.getViolationReactionConfig(guild.id)
+        val nextMedTh = medThOpt ?: current.mediumThreshold
+        val nextHighTh = highThOpt ?: current.highThreshold
+        if (nextHighTh < nextMedTh) {
+            replyEph(
+                event,
+                "入力エラー",
+                "`high_threshold`（${nextHighTh}%）は `medium_threshold`（${nextMedTh}%）以上の値にしてください。",
+                Color.RED,
+            )
+            return
+        }
+
+        val updated = watchConfigService.updateViolationReactionConfig(guild.id) { cur ->
+            cur.copy(
+                enabled = enabledOpt ?: cur.enabled,
+                lowEmoji = if (lowParsed.first) lowParsed.second else cur.lowEmoji,
+                mediumEmoji = if (medParsed.first) medParsed.second else cur.mediumEmoji,
+                highEmoji = if (highParsed.first) highParsed.second else cur.highEmoji,
+                mediumThreshold = nextMedTh,
+                highThreshold = nextHighTh,
+            )
+        }
+
+        replyEph(event, "✅ 違反リアクション設定を更新しました", formatConfig(updated), Color(0x2E, 0xCC, 0x71))
+    }
+
+    private fun formatConfig(cfg: jp.simplespace.db.WatchViolationReactionConfig): String {
+        val state = if (cfg.enabled) "🟢 **ON**" else "⚫ **OFF**"
+        val low = cfg.lowEmoji ?: "なし"
+        val med = cfg.mediumEmoji ?: "なし"
+        val high = cfg.highEmoji ?: "なし"
+        return buildString {
+            append("- **自動リアクション**: $state\n")
+            append("- **軽度違反（〜${String.format(Locale.US, "%.1f", cfg.mediumThreshold)}%未満）**: $low\n")
+            append("- **中度違反（${String.format(Locale.US, "%.1f", cfg.mediumThreshold)}%〜${String.format(Locale.US, "%.1f", cfg.highThreshold)}%未満）**: $med\n")
+            append("- **重度違反（${String.format(Locale.US, "%.1f", cfg.highThreshold)}%以上）**: $high\n\n")
+            append("-# ※ 隠れ監視対象ユーザーのメッセージにはリアクションは付与されません。\n")
+            append("-# ※ 例: `/watch config reaction enabled:true low_emoji:⚠️ medium_emoji:🚨 high_emoji:💀`")
+        }
     }
 }
 

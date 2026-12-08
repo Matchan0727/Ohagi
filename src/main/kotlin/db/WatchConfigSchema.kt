@@ -88,6 +88,40 @@ data class WatchTarget(
 )
 
 @Serializable
+data class WatchViolationReactionConfig(
+    val guildId: String,
+    val enabled: Boolean = false,
+    val lowEmoji: String? = DEFAULT_LOW_EMOJI,
+    val mediumEmoji: String? = DEFAULT_MEDIUM_EMOJI,
+    val highEmoji: String? = DEFAULT_HIGH_EMOJI,
+    val mediumThreshold: Double = DEFAULT_MEDIUM_THRESHOLD,
+    val highThreshold: Double = DEFAULT_HIGH_THRESHOLD,
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    /**
+     * 違反度増分（%）に応じたリアクション絵文字を返す。
+     * 無効または該当絵文字なしの場合は null。
+     */
+    fun resolveEmojiForDelta(delta: Double): String? {
+        if (!enabled || delta <= 0.0) return null
+        val chosen = when {
+            delta >= highThreshold -> highEmoji
+            delta >= mediumThreshold -> mediumEmoji
+            else -> lowEmoji
+        }
+        return chosen?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    companion object {
+        const val DEFAULT_LOW_EMOJI = "⚠️"
+        const val DEFAULT_MEDIUM_EMOJI = "🚨"
+        const val DEFAULT_HIGH_EMOJI = "💀"
+        const val DEFAULT_MEDIUM_THRESHOLD = 6.0
+        const val DEFAULT_HIGH_THRESHOLD = 13.0
+    }
+}
+
+@Serializable
 data class WatchVcConfig(
     val guildId: String,
     val enabled: Boolean = false,
@@ -182,6 +216,7 @@ class WatchConfigService(private val database: Database) {
     private val messageMentionCache = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, String>()
     private val prefilterCache = java.util.concurrent.ConcurrentHashMap<String, WatchPrefilterConfig>()
     private val vcConfigCache = java.util.concurrent.ConcurrentHashMap<String, WatchVcConfig>()
+    private val reactionConfigCache = java.util.concurrent.ConcurrentHashMap<String, WatchViolationReactionConfig>()
 
     object WatchGuildConfigs : Table("watch_guild_configs") {
         val guildId = varchar("guild_id", 64)
@@ -298,6 +333,19 @@ class WatchConfigService(private val database: Database) {
         override val primaryKey = PrimaryKey(guildId)
     }
 
+    object WatchViolationReactionConfigs : Table("watch_violation_reaction_configs") {
+        val guildId = varchar("guild_id", 64)
+        val enabled = bool("enabled").default(false)
+        val lowEmoji = varchar("low_emoji", 128).nullable()
+        val mediumEmoji = varchar("medium_emoji", 128).nullable()
+        val highEmoji = varchar("high_emoji", 128).nullable()
+        val mediumThreshold = double("medium_threshold").default(WatchViolationReactionConfig.DEFAULT_MEDIUM_THRESHOLD)
+        val highThreshold = double("high_threshold").default(WatchViolationReactionConfig.DEFAULT_HIGH_THRESHOLD)
+        val updatedAt = long("updated_at")
+
+        override val primaryKey = PrimaryKey(guildId)
+    }
+
     init {
         transaction(database) {
             SchemaUtils.create(
@@ -309,6 +357,7 @@ class WatchConfigService(private val database: Database) {
                 WatchMessageMentions,
                 WatchPrefilterConfigs,
                 WatchVcConfigs,
+                WatchViolationReactionConfigs,
             )
         }
     }
@@ -881,6 +930,89 @@ class WatchConfigService(private val database: Database) {
         }
         vcConfigCache[guildId] = updated
         return updated
+    }
+
+    fun getViolationReactionConfig(guildId: String): WatchViolationReactionConfig {
+        return reactionConfigCache.computeIfAbsent(guildId) {
+            transaction(database) {
+                WatchViolationReactionConfigs.selectAll()
+                    .where { WatchViolationReactionConfigs.guildId eq guildId }
+                    .singleOrNull()
+                    ?.let { row ->
+                        val med = row[WatchViolationReactionConfigs.mediumThreshold].coerceIn(0.1, 100.0)
+                        val high = row[WatchViolationReactionConfigs.highThreshold].coerceIn(med, 100.0)
+                        WatchViolationReactionConfig(
+                            guildId = row[WatchViolationReactionConfigs.guildId],
+                            enabled = row[WatchViolationReactionConfigs.enabled],
+                            lowEmoji = row[WatchViolationReactionConfigs.lowEmoji],
+                            mediumEmoji = row[WatchViolationReactionConfigs.mediumEmoji],
+                            highEmoji = row[WatchViolationReactionConfigs.highEmoji],
+                            mediumThreshold = med,
+                            highThreshold = high,
+                            updatedAt = row[WatchViolationReactionConfigs.updatedAt],
+                        )
+                    }
+                    ?: WatchViolationReactionConfig(guildId = guildId)
+            }
+        }
+    }
+
+    fun updateViolationReactionConfig(
+        guildId: String,
+        updater: (WatchViolationReactionConfig) -> WatchViolationReactionConfig,
+    ): WatchViolationReactionConfig {
+        val current = getViolationReactionConfig(guildId)
+        val now = System.currentTimeMillis()
+        val next = updater(current)
+        val med = next.mediumThreshold.coerceIn(0.1, 100.0)
+        val high = next.highThreshold.coerceIn(med, 100.0)
+        val updated = next.copy(
+            guildId = guildId,
+            lowEmoji = next.lowEmoji?.trim()?.take(128)?.takeIf { it.isNotEmpty() },
+            mediumEmoji = next.mediumEmoji?.trim()?.take(128)?.takeIf { it.isNotEmpty() },
+            highEmoji = next.highEmoji?.trim()?.take(128)?.takeIf { it.isNotEmpty() },
+            mediumThreshold = med,
+            highThreshold = high,
+            updatedAt = now,
+        )
+        transaction(database) {
+            val exists = !WatchViolationReactionConfigs.selectAll()
+                .where { WatchViolationReactionConfigs.guildId eq guildId }
+                .empty()
+            if (exists) {
+                WatchViolationReactionConfigs.update({ WatchViolationReactionConfigs.guildId eq guildId }) {
+                    it[WatchViolationReactionConfigs.enabled] = updated.enabled
+                    it[WatchViolationReactionConfigs.lowEmoji] = updated.lowEmoji
+                    it[WatchViolationReactionConfigs.mediumEmoji] = updated.mediumEmoji
+                    it[WatchViolationReactionConfigs.highEmoji] = updated.highEmoji
+                    it[WatchViolationReactionConfigs.mediumThreshold] = updated.mediumThreshold
+                    it[WatchViolationReactionConfigs.highThreshold] = updated.highThreshold
+                    it[WatchViolationReactionConfigs.updatedAt] = now
+                }
+            } else {
+                WatchViolationReactionConfigs.insert {
+                    it[WatchViolationReactionConfigs.guildId] = guildId
+                    it[WatchViolationReactionConfigs.enabled] = updated.enabled
+                    it[WatchViolationReactionConfigs.lowEmoji] = updated.lowEmoji
+                    it[WatchViolationReactionConfigs.mediumEmoji] = updated.mediumEmoji
+                    it[WatchViolationReactionConfigs.highEmoji] = updated.highEmoji
+                    it[WatchViolationReactionConfigs.mediumThreshold] = updated.mediumThreshold
+                    it[WatchViolationReactionConfigs.highThreshold] = updated.highThreshold
+                    it[WatchViolationReactionConfigs.updatedAt] = now
+                }
+            }
+        }
+        reactionConfigCache[guildId] = updated
+        return updated
+    }
+
+    fun resetViolationReactionConfig(guildId: String): WatchViolationReactionConfig {
+        transaction(database) {
+            WatchViolationReactionConfigs.deleteWhere { WatchViolationReactionConfigs.guildId eq guildId }
+        }
+        val defaults = WatchViolationReactionConfig(guildId = guildId)
+        reactionConfigCache[guildId] = defaults
+        return defaults
     }
 
     private fun ResultRow.toTargetReportConfig(): WatchTargetReportConfig = WatchTargetReportConfig(

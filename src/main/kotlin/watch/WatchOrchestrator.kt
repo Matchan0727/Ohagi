@@ -23,6 +23,7 @@ import net.dv8tion.jda.api.entities.Guild
 import net.dv8tion.jda.api.entities.Message
 import net.dv8tion.jda.api.entities.UserSnowflake
 import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel
+import net.dv8tion.jda.api.entities.emoji.Emoji
 import java.awt.Color
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -468,6 +469,7 @@ object WatchOrchestrator {
         if (recordedEvents.isEmpty()) return@withTargetLock null
 
         if (!isHidden) {
+            applyViolationReactions(guild, entries)
             if (cycle.currentScore >= 100.0) {
                 val triggerReason = recordedEvents.joinToString(" / ") { it.reason ?: "違反検知" }.take(200)
                 startBanFlowLocked(
@@ -484,6 +486,45 @@ object WatchOrchestrator {
         }
 
         cycle to recordedEvents
+    }
+
+    /**
+     * 違反検知された元メッセージへ、サーバー設定の違反度別リアクション絵文字を付与する。
+     * 同一メッセージに複数違反がある場合は合算違反度で絵文字を決定する。
+     */
+    private fun applyViolationReactions(guild: Guild, entries: List<BatchViolationEntry>) {
+        val reactionCfg = watchConfigService.getViolationReactionConfig(guild.id)
+        if (!reactionCfg.enabled) return
+
+        val byMessage = LinkedHashMap<Pair<String, String>, Double>()
+        for (entry in entries) {
+            val chId = entry.sourceChannelId ?: continue
+            val msgId = entry.sourceMessageId ?: continue
+            if (entry.delta <= 0.0) continue
+            val key = chId to msgId
+            byMessage[key] = (byMessage[key] ?: 0.0) + entry.delta
+        }
+        if (byMessage.isEmpty()) return
+
+        for ((key, totalDelta) in byMessage) {
+            val (chId, msgId) = key
+            val rawEmoji = reactionCfg.resolveEmojiForDelta(totalDelta) ?: continue
+            val emoji = runCatching { Emoji.fromFormatted(rawEmoji) }.getOrNull() ?: continue
+            val channel = guild.getChannelById(GuildMessageChannel::class.java, chId) ?: continue
+            channel.addReactionById(msgId, emoji).queue(
+                {},
+                { err ->
+                    OhagiBot.logger.debug(
+                        "違反メッセージへのリアクション付与に失敗: guild={}, ch={}, msg={}, emoji={}, err={}",
+                        guild.id,
+                        chId,
+                        msgId,
+                        rawEmoji,
+                        err.message,
+                    )
+                },
+            )
+        }
     }
 
     /**
