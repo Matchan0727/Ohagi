@@ -865,6 +865,28 @@ class WatchSystemTest {
         assertFalse(everyonePolicy.allowHere)
         assertEquals(jp.simplespace.db.WatchMessageType.BAN_EXECUTED, jp.simplespace.db.WatchMessageType.fromKey("ban_executed"))
 
+        // JDA 6.7.0 の Components V2 + allowed_mentions JSON に "everyone" が実際に出力されることを検証
+        val v2MsgData = net.dv8tion.jda.api.utils.messages.MessageCreateBuilder()
+            .useComponentsV2()
+            .setComponents(
+                WatchMentionHelper.buildComponents(
+                    net.dv8tion.jda.api.components.container.Container.of(
+                        net.dv8tion.jda.api.components.textdisplay.TextDisplay.of("テスト本文")
+                    ),
+                    everyonePolicy,
+                )
+            )
+            .setAllowedMentions(WatchMentionHelper.resolveAllowedMentionTypes(everyonePolicy))
+            .build()
+        val allowedMentionsJson = v2MsgData.toData().getObject("allowed_mentions").toString()
+        assertTrue(allowedMentionsJson.contains("\"everyone\""), "allowed_mentions should contain everyone: $allowedMentionsJson")
+
+        // <@&guildId> 形式が保存されていても @everyone として正規化されること
+        val publicRolePolicy = WatchMentionHelper.parsePolicy("<@&1140679501852966994>", guildId = "1140679501852966994")
+        assertTrue(publicRolePolicy.allowEveryone)
+        assertEquals("@everyone", publicRolePolicy.mentionText)
+        assertTrue(publicRolePolicy.roleIds.isEmpty())
+
         // VC音声監視: タスク種別・RMS計測・48kHz Stereo BE -> 16kHz Mono LE WAV変換
         assertEquals(AiTaskType.VC_MODERATION, AiTaskType.fromString("vc_moderation"))
         val silentPcm = ByteArray(3840) // 20ms silence

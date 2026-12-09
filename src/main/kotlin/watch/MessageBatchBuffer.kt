@@ -37,7 +37,7 @@ class MessageBatchBuffer(
     private val onTicketSuggested: suspend (
         guild: net.dv8tion.jda.api.entities.Guild,
         target: jp.simplespace.db.WatchTarget,
-        victimUserId: String,
+        victimUserId: String?,
         reason: String,
         sourceScoreEventId: Long,
         excerpt: String,
@@ -824,17 +824,16 @@ class MessageBatchBuffer(
         val representativeEvent = recordedEvents.maxByOrNull { it.delta } ?: recordedEvents.last()
         val combinedExcerpt = batch.messages.joinToString("\n") { it.content }.take(500)
 
-        // 処刑チケット提案の検証と連携（隠れ監視対象では提案しない）
-        val victimId = result.victimUserId?.trim()?.takeIf { it.isNotEmpty() && it != target.userId }
-        if (!watchConfigService.isHiddenTarget(target.id) && result.suggestBanTicket && victimId != null) {
-            val victimExistsInContext = contextMessages.any { it.authorId == victimId } ||
-                guild.getMemberById(victimId) != null
-            if (victimExistsInContext) {
-                val ticketReason = result.ticketReasonJa?.takeIf { it.isNotBlank() }
-                    ?: representativeEvent.reason?.takeIf { it.isNotBlank() }
-                    ?: "特定メンバーへの重大な問題発言"
-                onTicketSuggested(guild, target, victimId, ticketReason, representativeEvent.id, combinedExcerpt)
+        // 処刑チケット提案の検証と連携（隠れ監視対象では提案しない。被害者が特定できない場合は全体チケットとして提案）
+        if (!watchConfigService.isHiddenTarget(target.id) && result.suggestBanTicket) {
+            val rawVictimId = result.victimUserId?.trim()?.takeIf { it.isNotEmpty() && it != target.userId }
+            val resolvedVictimId = rawVictimId?.takeIf { vid ->
+                contextMessages.any { it.authorId == vid } || guild.getMemberById(vid) != null
             }
+            val ticketReason = result.ticketReasonJa?.takeIf { it.isNotBlank() }
+                ?: representativeEvent.reason?.takeIf { it.isNotBlank() }
+                ?: if (resolvedVictimId != null) "特定メンバーへの重大な問題発言" else "重大なルール違反・問題発言"
+            onTicketSuggested(guild, target, resolvedVictimId, ticketReason, representativeEvent.id, combinedExcerpt)
         }
     }
 

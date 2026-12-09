@@ -30,8 +30,10 @@ object ModerationPromptBuilder {
 - 13.0〜25.0 (HIGH): 強い暴言、人格否定、特定メンバーへの激しい攻撃・深刻なハラスメント、悪質な画像投稿
 
 【処刑チケット提案 (suggest_ban_ticket)】
-- 特定の他メンバー1名に対して「あまりにもひどい攻撃・暴言・ハラスメント」を行った場合のみ `suggest_ban_ticket: true` とし、会話コンテキスト内に実在する被害者の `author_id` を `victim_user_id` に設定してください。
-- 被害者が特定できない場合や軽度〜中度の違反では必ず `suggest_ban_ticket: false`, `victim_user_id: null` にしてください。
+- 特定の他メンバーに対する激しい攻撃・暴言・ハラスメント、またはサーバー全体に対する極めて悪質な暴言・荒らし・重大なルール違反（HIGH 相当）を行った場合に `suggest_ban_ticket: true` にしてください。
+- 被害者が会話コンテキストから特定できる場合は実在する被害者の `author_id` を `victim_user_id` に設定してください（個人チケットとして提案されます）。
+- 被害者を特定できない場合（複数人・全体向け・VC発話など）は `victim_user_id: null` のまま `suggest_ban_ticket: true` にしてください（全体チケットとして提案されます）。
+- 軽度〜中度の違反では必ず `suggest_ban_ticket: false`, `victim_user_id: null` にしてください。
 
 【出力形式（トークン最適化ルール）】
 - 必ず指定されたJSONスキーマのみを出力してください。

@@ -579,21 +579,20 @@ object WatchVoiceMonitor {
         val (_, recordedEvents) = applied
         val representative = recordedEvents.maxByOrNull { it.delta } ?: recordedEvents.last()
 
-        val victimId = result.victimUserId?.trim()?.takeIf { it.isNotEmpty() && it != target.userId }
-        if (!watchConfigService.isHiddenTarget(target.id) && result.suggestBanTicket && victimId != null) {
-            if (guild.getMemberById(victimId) != null) {
-                val ticketReason = result.ticketReasonJa?.takeIf { it.isNotBlank() }
-                    ?: representative.reason
-                    ?: "VC内での特定メンバーへの重大な問題発言"
-                BanTicketService.handleAiTicketSuggestion(
-                    guild = guild,
-                    target = target,
-                    victimUserId = victimId,
-                    reason = ticketReason,
-                    sourceScoreEventId = representative.id,
-                    excerpt = "[VC:#$vcName] ${representative.reason ?: ""}".take(300),
-                )
-            }
+        if (!watchConfigService.isHiddenTarget(target.id) && result.suggestBanTicket) {
+            val rawVictimId = result.victimUserId?.trim()?.takeIf { it.isNotEmpty() && it != target.userId }
+            val resolvedVictimId = rawVictimId?.takeIf { guild.getMemberById(it) != null }
+            val ticketReason = result.ticketReasonJa?.takeIf { it.isNotBlank() }
+                ?: representative.reason
+                ?: if (resolvedVictimId != null) "VC内での特定メンバーへの重大な問題発言" else "VC内での重大なルール違反・問題発言"
+            BanTicketService.handleAiTicketSuggestion(
+                guild = guild,
+                target = target,
+                victimUserId = resolvedVictimId,
+                reason = ticketReason,
+                sourceScoreEventId = representative.id,
+                excerpt = "[VC:#$vcName] ${representative.reason ?: ""}".take(300),
+            )
         }
     }
 

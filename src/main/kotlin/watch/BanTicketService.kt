@@ -60,32 +60,41 @@ object BanTicketService {
     suspend fun handleAiTicketSuggestion(
         guild: Guild,
         target: WatchTarget,
-        victimUserId: String,
+        victimUserId: String?,
         reason: String,
         sourceScoreEventId: Long,
         excerpt: String,
     ) {
         val config = watchConfigService.getOrCreateConfig(guild.id)
+        val resolvedHolder = victimUserId?.trim()?.takeIf { it.isNotEmpty() && it != target.userId }
+            ?: WatchVoteTicketService.GLOBAL_HOLDER_ID
+        val isGlobal = resolvedHolder == WatchVoteTicketService.GLOBAL_HOLDER_ID
+
         when (config.aiAutoTicketMode) {
             AiAutoTicketMode.OFF -> return
             AiAutoTicketMode.AUTO -> {
                 val ticket = watchVoteTicketService.createTicket(
                     guildId = guild.id,
                     targetId = target.id,
-                    holderUserId = victimUserId,
+                    holderUserId = resolvedHolder,
                     issuedByUserId = null,
                     issueSource = TicketIssueSource.AI_AUTO,
                     reason = reason,
                     sourceScoreEventId = sourceScoreEventId,
                     status = TicketStatus.ACTIVE,
                 )
-                notifyHolderTicketIssued(guild, target, ticket)
+                if (ticket.isGlobal) {
+                    notifyGlobalTicketIssued(guild, target, ticket)
+                    refreshTargetStatusBoard(guild, target)
+                } else {
+                    notifyHolderTicketIssued(guild, target, ticket)
+                }
             }
             AiAutoTicketMode.APPROVAL -> {
                 val ticket = watchVoteTicketService.createTicket(
                     guildId = guild.id,
                     targetId = target.id,
-                    holderUserId = victimUserId,
+                    holderUserId = resolvedHolder,
                     issuedByUserId = null,
                     issueSource = TicketIssueSource.AI_APPROVED,
                     reason = reason,
@@ -97,9 +106,15 @@ object BanTicketService {
 
                 val body = buildString {
                     append("## 🎟️ 処刑チケット発行のAI提案（承認待ち #${ticket.id}）\n")
-                    append("AIが特定メンバーへの重大な問題発言を検知しました。\n\n")
-                    append("- **監視対象**: <@${target.userId}>\n")
-                    append("- **被害者（発行先）**: <@$victimUserId>\n")
+                    if (isGlobal) {
+                        append("AIが重大な問題発言を検知しました（特定被害者なしのため **🌐 全体チケット** として提案）。\n\n")
+                        append("- **監視対象**: <@${target.userId}>\n")
+                        append("- **発行種別**: 🌐 **全体チケット**（対象者以外の誰でも行使可能）\n")
+                    } else {
+                        append("AIが特定メンバーへの重大な問題発言を検知しました。\n\n")
+                        append("- **監視対象**: <@${target.userId}>\n")
+                        append("- **被害者（発行先）**: <@$resolvedHolder>（🎟️ 個人チケット）\n")
+                    }
                     append("- **理由**: $reason\n")
                     append("- **該当発言抜粋**:\n> ${excerpt.take(250).replace("\n", "\n> ")}")
                 }
@@ -132,9 +147,18 @@ object BanTicketService {
             ?: return false to "承認処理に失敗しました。"
         val target = watchConfigService.getTargetById(approved.targetId)
         if (target != null) {
-            notifyHolderTicketIssued(guild, target, approved)
+            if (approved.isGlobal) {
+                notifyGlobalTicketIssued(guild, target, approved)
+                refreshTargetStatusBoard(guild, target)
+            } else {
+                notifyHolderTicketIssued(guild, target, approved)
+            }
         }
-        return true to "処刑チケット `#${approved.id}` の発行を承認し、<@${approved.holderUserId}> へ配布しました。"
+        return if (approved.isGlobal) {
+            true to "🌐 **全体チケット (`#${approved.id}`)** の発行を承認し、サーバー全体へ追加しました。"
+        } else {
+            true to "処刑チケット `#${approved.id}` の発行を承認し、<@${approved.holderUserId}> へ配布しました。"
+        }
     }
 
     fun rejectSuggestedTicket(ticketId: Long): Pair<Boolean, String> {

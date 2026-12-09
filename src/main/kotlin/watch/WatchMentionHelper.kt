@@ -23,12 +23,22 @@ object WatchMentionHelper {
     private val ROLE_MENTION_REGEX = Regex("""<@&(\d{17,22})>""")
     private val USER_MENTION_REGEX = Regex("""<@!?(\d{17,22})>""")
 
-    fun parsePolicy(mentionText: String?): ParsedMentionPolicy {
-        val cleaned = mentionText?.trim()?.takeIf { it.isNotEmpty() }
+    fun parsePolicy(mentionText: String?, guildId: String? = null): ParsedMentionPolicy {
+        val raw = mentionText?.trim()?.takeIf { it.isNotEmpty() }
             ?: return ParsedMentionPolicy(null, false, false, emptyList(), emptyList())
+        // サーバーの @everyone ロールID (<@&guildId>) がそのまま保存されていた場合も @everyone として正規化
+        val cleaned = if (!guildId.isNullOrBlank()) {
+            raw.replace("<@&$guildId>", "@everyone")
+        } else {
+            raw
+        }
         val allowEveryone = cleaned.contains("@everyone", ignoreCase = true)
         val allowHere = cleaned.contains("@here", ignoreCase = true)
-        val roleIds = ROLE_MENTION_REGEX.findAll(cleaned).map { it.groupValues[1] }.distinct().toList()
+        val roleIds = ROLE_MENTION_REGEX.findAll(cleaned)
+            .map { it.groupValues[1] }
+            .filter { it != guildId }
+            .distinct()
+            .toList()
         val userIds = USER_MENTION_REGEX.findAll(cleaned).map { it.groupValues[1] }.distinct().toList()
         return ParsedMentionPolicy(
             mentionText = cleaned,
@@ -40,7 +50,7 @@ object WatchMentionHelper {
     }
 
     fun getPolicy(guildId: String, type: WatchMessageType): ParsedMentionPolicy =
-        parsePolicy(watchConfigService.getMessageMention(guildId, type))
+        parsePolicy(watchConfigService.getMessageMention(guildId, type), guildId)
 
     fun buildComponents(container: Container, policy: ParsedMentionPolicy): List<MessageTopLevelComponent> =
         if (policy.hasMentions) {
@@ -49,12 +59,10 @@ object WatchMentionHelper {
             listOf(container)
         }
 
-    fun applyAllowedMentions(
-        action: MessageCreateAction,
+    fun resolveAllowedMentionTypes(
         policy: ParsedMentionPolicy,
-        extraAllowedUserIds: Collection<String> = emptyList(),
         allowAllUserMentions: Boolean = false,
-    ): MessageCreateAction {
+    ): Set<Message.MentionType> {
         val types = mutableSetOf<Message.MentionType>()
         // JDA の AllowedMentionsData は EVERYONE と HERE の両方が含まれている場合のみ
         // Discord API の allowed_mentions.parse に "everyone" を出力するため、どちらか一方でも両方付与する
@@ -63,6 +71,16 @@ object WatchMentionHelper {
             types += Message.MentionType.HERE
         }
         if (allowAllUserMentions) types += Message.MentionType.USER
+        return types
+    }
+
+    fun applyAllowedMentions(
+        action: MessageCreateAction,
+        policy: ParsedMentionPolicy,
+        extraAllowedUserIds: Collection<String> = emptyList(),
+        allowAllUserMentions: Boolean = false,
+    ): MessageCreateAction {
+        val types = resolveAllowedMentionTypes(policy, allowAllUserMentions)
 
         action.setAllowedMentions(types)
         if (policy.roleIds.isNotEmpty()) {
