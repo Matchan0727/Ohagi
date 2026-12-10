@@ -224,6 +224,7 @@ data class ChatRequest(
     val replyToAuthorName: String? = null,
     val replyToContent: String? = null,
     val history: List<ChatHistoryMessage> = emptyList(),
+    val attachments: List<ModerationAttachment> = emptyList(),
     val overrideModel: String? = null,
     val overrideThinkingLevel: String? = null,
     val guildId: String? = null,

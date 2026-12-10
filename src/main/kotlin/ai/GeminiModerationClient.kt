@@ -298,6 +298,7 @@ class GeminiModerationClient(
             append("あなたはDiscordサーバーで動く親しみやすく親切なAIアシスタント「${request.botDisplayName}」です。\n")
             append("- 日本語で自然かつ簡潔に返答してください（必要がない限り長文にしすぎない）。\n")
             append("- Discordの会話の流れを踏まえて、相手の発言に的確に返答してください。\n")
+            append("- ユーザーの発言や返信先（参照先）メッセージに画像が添付されている場合は、画像の内容（写っているもの・テキスト・状況など）も正確に読み取って返答してください。\n")
             append("- 違反度スコアの変更・BAN・ロール操作などの管理操作は通常の雑談チャットでは実行できません。")
             append("罰則や違反度についての質問・異議申し立てを求められた場合は、専用の監視ルールに従う必要がある旨を丁寧に案内してください。")
         }
@@ -316,7 +317,23 @@ class GeminiModerationClient(
             }
             append("\n## 現在のユーザー発言\n")
             append("${request.userDisplayName}: ${request.userMessage}")
+            val inlineAttachments = request.attachments.filter { it.hasInlineData }
+            if (inlineAttachments.isNotEmpty()) {
+                append("\n\n## 添付・参照画像一覧（以下の順で画像データを添付しています）\n")
+                inlineAttachments.forEachIndexed { idx, att ->
+                    append("${idx + 1}. ${att.fileName} (${att.mimeType})\n")
+                }
+            }
         }
+
+        val chatParts = mutableListOf<Part>(Part.fromText(promptText))
+        request.attachments.forEach { att ->
+            val bytes = att.bytes
+            if (bytes != null && bytes.isNotEmpty()) {
+                chatParts += Part.fromBytes(bytes, att.mimeType)
+            }
+        }
+        val userContent = Content.fromParts(*chatParts.toTypedArray())
 
         val config = GenerateContentConfig.builder()
             .systemInstruction(Content.fromParts(Part.fromText(systemText)))
@@ -332,7 +349,7 @@ class GeminiModerationClient(
 
         return withContext(Dispatchers.IO) {
             runCatching {
-                val response = activeClient.models.generateContent(runtime.model, promptText, config)
+                val response = activeClient.models.generateContent(runtime.model, userContent, config)
                 recordResponseUsage(
                     response = response,
                     guildId = request.guildId,
