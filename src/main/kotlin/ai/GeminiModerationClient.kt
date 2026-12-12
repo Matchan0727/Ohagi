@@ -412,9 +412,12 @@ class GeminiModerationClient(
     internal fun buildUserContent(request: ModerationEvaluationRequest): Content {
         val parts = mutableListOf<Part>()
         parts += Part.fromText(ModerationPromptBuilder.buildUserPrompt(request))
+        var inlineIdx = 0
         request.attachments.forEach { att ->
             val bytes = att.bytes
             if (bytes != null && bytes.isNotEmpty()) {
+                inlineIdx++
+                parts += Part.fromText("--- 添付$inlineIdx: ${att.fileName} (${att.mimeType}) ---")
                 parts += Part.fromBytes(bytes, att.mimeType)
             }
         }

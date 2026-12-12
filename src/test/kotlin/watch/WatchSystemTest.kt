@@ -281,10 +281,11 @@ class WatchSystemTest {
 
         val content = client.buildUserContent(req)
         val parts = content.parts().orElse(emptyList())
-        // テキストパート1つ + バイナリがある添付1つ = 2パート
-        assertEquals(2, parts.size)
-        assertTrue(parts[1].inlineData().isPresent)
-        assertEquals("image/png", parts[1].inlineData().get().mimeType().orElse(""))
+        // メインプロンプト1つ + 添付ラベル1つ + バイナリがある添付1つ = 3パート
+        assertEquals(3, parts.size)
+        assertTrue(parts[1].text().orElse("").contains("toxic.png"))
+        assertTrue(parts[2].inlineData().isPresent)
+        assertEquals("image/png", parts[2].inlineData().get().mimeType().orElse(""))
     }
 
     @Test

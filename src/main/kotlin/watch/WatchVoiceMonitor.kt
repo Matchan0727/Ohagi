@@ -39,6 +39,9 @@ object WatchVoiceMonitor {
     private const val RING_BUFFER_MAX_FRAMES = 1750 // 約35秒 (20ms/frame)
     private const val TARGET_CACHE_REFRESH_MILLIS = 15_000L
     private const val MAX_USER_PCM_BYTES = 192_000 * 32 // 約32秒上限 (48kHz stereo 16bit)
+    private const val USER_PREROLL_FRAMES = 6 // 発話開始直前120msを先頭補完（語頭の子音欠け防止）
+    private const val MAX_GAP_SILENCE_FRAMES = 75 // 発話間の無音パディング上限 (1.5秒)
+    private val SILENCE_FRAME_48K_STEREO = ByteArray(3840) // 20ms silence @ 48kHz stereo 16bit
 
     private val sessions = ConcurrentHashMap<String, GuildVoiceSession>()
     private val autoJoinedGuilds = ConcurrentHashMap.newKeySet<String>()
@@ -236,6 +239,7 @@ object WatchVoiceMonitor {
         val startMs: Long,
     ) {
         var lastVoicedMs: Long = startMs
+        var lastFrameMs: Long = startMs
         var voicedFrames: Int = 0
         val pcmOut = ByteArrayOutputStream()
     }
@@ -256,6 +260,7 @@ object WatchVoiceMonitor {
         private val otherVoiceTimestamps = ArrayDeque<Pair<Long, String>>(256)
 
         private val speechBuffers = ConcurrentHashMap<String, TargetSpeechBuffer>()
+        private val userPreRolls = ConcurrentHashMap<String, ArrayDeque<ByteArray>>()
         private val cachedTargetUserIds = AtomicLong(0L)
         @Volatile
         private var targetUserIdSet: Set<String> = emptySet()
@@ -290,6 +295,7 @@ object WatchVoiceMonitor {
             tickerJob?.cancel()
             tickerJob = null
             speechBuffers.clear()
+            userPreRolls.clear()
             synchronized(combinedLock) {
                 combinedRing.clear()
                 otherVoiceTimestamps.clear()
@@ -352,9 +358,38 @@ object WatchVoiceMonitor {
 
             if (isVoiced) {
                 receivedTargetVoicedFrames.incrementAndGet()
-                val buf = speechBuffers.computeIfAbsent(user.id) { TargetSpeechBuffer(user.id, now) }
+                var createdNew = false
+                val buf = speechBuffers.computeIfAbsent(user.id) {
+                    createdNew = true
+                    TargetSpeechBuffer(user.id, now)
+                }
                 synchronized(buf) {
+                    if (createdNew) {
+                        // 語頭の子音欠けを防ぐため直前120ms分のプリロール音声を先頭へ補完
+                        val preRoll = userPreRolls.remove(user.id)
+                        if (preRoll != null) {
+                            synchronized(preRoll) {
+                                for (pre in preRoll) {
+                                    if (buf.pcmOut.size() < MAX_USER_PCM_BYTES) {
+                                        buf.pcmOut.write(pre)
+                                    }
+                                }
+                                preRoll.clear()
+                            }
+                        }
+                    } else {
+                        // パケット途切れ（発話間の無音）があった場合は実時間分の無音フレームを補完してツギハギを防ぐ
+                        val gapMs = now - buf.lastFrameMs
+                        if (gapMs > 40L) {
+                            val padFrames = ((gapMs - 20L) / 20L).toInt().coerceIn(0, MAX_GAP_SILENCE_FRAMES)
+                            for (i in 0 until padFrames) {
+                                if (buf.pcmOut.size() >= MAX_USER_PCM_BYTES) break
+                                buf.pcmOut.write(SILENCE_FRAME_48K_STEREO)
+                            }
+                        }
+                    }
                     buf.lastVoicedMs = now
+                    buf.lastFrameMs = now
                     buf.voicedFrames++
                     if (buf.pcmOut.size() < MAX_USER_PCM_BYTES) {
                         buf.pcmOut.write(pcm)
@@ -362,10 +397,30 @@ object WatchVoiceMonitor {
                 }
             } else {
                 // 発話中の短い息継ぎ・無音は自然な音声としてそのまま保持（無音フラッシュ前まで）
-                val existing = speechBuffers[user.id] ?: return
-                synchronized(existing) {
-                    if (now - existing.lastVoicedMs < vcCfg.silenceFlushMs && existing.pcmOut.size() < MAX_USER_PCM_BYTES) {
-                        existing.pcmOut.write(pcm)
+                val existing = speechBuffers[user.id]
+                if (existing != null) {
+                    synchronized(existing) {
+                        if (now - existing.lastVoicedMs < vcCfg.silenceFlushMs && existing.pcmOut.size() < MAX_USER_PCM_BYTES) {
+                            val gapMs = now - existing.lastFrameMs
+                            if (gapMs > 40L) {
+                                val padFrames = ((gapMs - 20L) / 20L).toInt().coerceIn(0, MAX_GAP_SILENCE_FRAMES)
+                                for (i in 0 until padFrames) {
+                                    if (existing.pcmOut.size() >= MAX_USER_PCM_BYTES) break
+                                    existing.pcmOut.write(SILENCE_FRAME_48K_STEREO)
+                                }
+                            }
+                            existing.lastFrameMs = now
+                            existing.pcmOut.write(pcm)
+                        }
+                    }
+                } else {
+                    // 発話開始前の直前120msをローカルリングに保持
+                    val ring = userPreRolls.computeIfAbsent(user.id) { ArrayDeque(USER_PREROLL_FRAMES + 2) }
+                    synchronized(ring) {
+                        if (ring.size >= USER_PREROLL_FRAMES) {
+                            ring.removeFirst()
+                        }
+                        ring.addLast(pcm)
                     }
                 }
             }
@@ -478,9 +533,13 @@ object WatchVoiceMonitor {
         val targetWav = pcm48kStereoBeToWav16kMonoLe(chunk.targetPcm)
         if (targetWav.size <= 44) return
 
+        val targetDisplayName = guild.getMemberById(target.userId)?.effectiveName
+            ?: guild.jda.getUserById(target.userId)?.effectiveName
+            ?: target.userId
+
         val attachments = mutableListOf(
             ModerationAttachment(
-                fileName = "vc_target_speech.wav",
+                fileName = "vc_target_speech.wav [審査・処罰対象: 監視対象ユーザー(${targetDisplayName})本人の単独音声]",
                 mimeType = "audio/wav",
                 sizeBytes = targetWav.size.toLong(),
                 bytes = targetWav,
@@ -492,7 +551,7 @@ object WatchVoiceMonitor {
             val mixWav = pcm48kStereoBeToWav16kMonoLe(mixPcm)
             if (mixWav.size > 44) {
                 attachments += ModerationAttachment(
-                    fileName = "vc_context_mix.wav",
+                    fileName = "vc_context_mix.wav [文脈参考のみ・処罰対象外: 他メンバー含むVC全体ミックス]",
                     mimeType = "audio/wav",
                     sizeBytes = mixWav.size.toLong(),
                     bytes = mixWav,
@@ -504,20 +563,18 @@ object WatchVoiceMonitor {
         val feedbacks = watchAiService.getFewShotFeedbacks(guild.id, target.id, limit = 12)
         val taskCfg = watchAiService.getTaskConfig(guild.id, AiTaskType.VC_MODERATION)
             ?: watchAiService.getTaskConfig(guild.id, AiTaskType.MODERATION)
-        val targetDisplayName = guild.getMemberById(target.userId)?.effectiveName
-            ?: guild.jda.getUserById(target.userId)?.effectiveName
-            ?: target.userId
 
         val durationSec = String.format(Locale.US, "%.1f", chunk.voicedMs / 1000.0)
         val triggerNote = buildString {
-            append("これはVC（#${vcName}）内での音声発話の審査です。")
-            append("添付1の `vc_target_speech.wav` が監視対象ユーザー本人（${targetDisplayName}）の単独音声（有音約${durationSec}秒）です。")
-            append("まず添付音声を正確に聴き取り、サーバー固有のNGルール（特定の禁止ワード・口癖・語尾・暴言など）に該当する発言があれば、短い単語であっても見逃さず違反として判定してください。")
+            append("これはVC（#${vcName}）内での音声発話の審査です。\n")
+            append("- 【審査・処罰対象】添付1の `vc_target_speech.wav` のみが監視対象ユーザー本人（${targetDisplayName}）の単独音声（有音約${durationSec}秒）です。\n")
+            append("- まず添付1（本人単独音声）を正確に聴き取り、本人がサーバー固有のNGルールに該当する発言を**明確に**しているか審査してください。\n")
+            append("- 【空耳・誤判定防止（重要）】VC音声のノイズ・音割れ・ため息・咳払い・笑い声・自然な相槌（「うん」「うーん」「あー」「おー」「ふぅ」「うわ」等）や不明瞭な発音を、NGルールに例示されている短い語句（例：「うゆ」等）に無理やり当てはめて空耳判定してはいけません。文脈上明らかに意図的な違反・禁止ワードの発音であると高い確信を持って明確に聴き取れた場合のみ違反とし、少しでも曖昧・不確かな場合は必ず `violations: []` にしてください。\n")
             if (hasContextMix) {
-                append("添付2の `vc_context_mix.wav` は発話の直前〜直後を含むVC全体の会話ミックス音声（周囲話者: ${chunk.otherSpeakerNames.joinToString(", ")}）です。")
-                append("声のトーン・笑い声・周囲の掛け合いや反応も踏まえて、軽い冗談か実際のルール違反・暴言かを判断してください。")
+                append("- 【文脈参考のみ・処罰対象外】添付2の `vc_context_mix.wav` は発話の直前〜直後を含むVC全体の会話ミックス音声（周囲話者: ${chunk.otherSpeakerNames.joinToString(", ")}）です。\n")
+                append("- 【厳守】添付2は声のトーン・笑い声・周囲の掛け合いから冗談か本気かを判断する文脈参考のみに使用してください。添付1（本人単独音声）に聞こえず、添付2にしか含まれていない他メンバーの暴言・禁止ワード・NG発言は、絶対に監視対象ユーザーの違反として出力しないでください。\n")
             }
-            append("違反を検知した場合は、`reason_ja` に聴き取った該当発言を短く引用しつつ理由を30文字以内で記述してください。")
+            append("- 違反を検知した場合は、`reason_ja` に添付1から聴き取った本人の該当発言を短く引用しつつ理由を30文字以内で記述してください。")
         }
 
         val evalReq = ModerationEvaluationRequest(
