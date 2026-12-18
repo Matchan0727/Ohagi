@@ -816,6 +816,42 @@ class WatchCycleService(private val database: Database) {
         }
     }
 
+    /**
+     * サーバー単位で過去にBAN執行された全サイクルを新しい順で取得する（墓場サイト用）。
+     */
+    fun listAllExecutedCyclesByGuild(guildId: String): List<WatchCycle> = transaction(database) {
+        WatchCycles.selectAll()
+            .where { (WatchCycles.guildId eq guildId) and WatchCycles.bannedAt.isNotNull() }
+            .orderBy(WatchCycles.bannedAt, SortOrder.DESC)
+            .map { it.toCycle() }
+    }
+
+    /**
+     * 全サーバーで過去にBAN執行された全サイクルを新しい順で取得する（墓場サイトのサーバー一覧集計用）。
+     */
+    fun listAllExecutedCycles(): List<WatchCycle> = transaction(database) {
+        WatchCycles.selectAll()
+            .where { WatchCycles.bannedAt.isNotNull() }
+            .orderBy(WatchCycles.bannedAt, SortOrder.DESC)
+            .map { it.toCycle() }
+    }
+
+    /**
+     * サイクルIDごとのAI違反件数をまとめて集計する。
+     */
+    fun countViolationsByCycleIds(cycleIds: Collection<Long>): Map<Long, Int> {
+        if (cycleIds.isEmpty()) return emptyMap()
+        val idSet = cycleIds.toSet()
+        return transaction(database) {
+            WatchScoreEvents.selectAll()
+                .where { WatchScoreEvents.eventType eq WatchScoreEventType.AI_VIOLATION.name }
+                .map { it[WatchScoreEvents.cycleId] }
+                .filter { it in idSet }
+                .groupingBy { it }
+                .eachCount()
+        }
+    }
+
     private fun ResultRow.toCycle(): WatchCycle = WatchCycle(
         id = this[WatchCycles.id],
         targetId = this[WatchCycles.targetId],

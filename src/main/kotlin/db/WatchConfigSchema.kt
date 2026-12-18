@@ -88,6 +88,13 @@ data class WatchTarget(
 )
 
 @Serializable
+data class WatchGraveyardConfig(
+    val guildId: String,
+    val isPublic: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
 data class WatchViolationReactionConfig(
     val guildId: String,
     val enabled: Boolean = false,
@@ -217,6 +224,7 @@ class WatchConfigService(private val database: Database) {
     private val prefilterCache = java.util.concurrent.ConcurrentHashMap<String, WatchPrefilterConfig>()
     private val vcConfigCache = java.util.concurrent.ConcurrentHashMap<String, WatchVcConfig>()
     private val reactionConfigCache = java.util.concurrent.ConcurrentHashMap<String, WatchViolationReactionConfig>()
+    private val graveyardConfigCache = java.util.concurrent.ConcurrentHashMap<String, WatchGraveyardConfig>()
 
     object WatchGuildConfigs : Table("watch_guild_configs") {
         val guildId = varchar("guild_id", 64)
@@ -346,6 +354,14 @@ class WatchConfigService(private val database: Database) {
         override val primaryKey = PrimaryKey(guildId)
     }
 
+    object WatchGraveyardConfigs : Table("watch_graveyard_configs") {
+        val guildId = varchar("guild_id", 64)
+        val isPublic = bool("is_public").default(false)
+        val updatedAt = long("updated_at")
+
+        override val primaryKey = PrimaryKey(guildId)
+    }
+
     init {
         transaction(database) {
             SchemaUtils.create(
@@ -358,6 +374,7 @@ class WatchConfigService(private val database: Database) {
                 WatchPrefilterConfigs,
                 WatchVcConfigs,
                 WatchViolationReactionConfigs,
+                WatchGraveyardConfigs,
             )
         }
     }
@@ -1013,6 +1030,48 @@ class WatchConfigService(private val database: Database) {
         val defaults = WatchViolationReactionConfig(guildId = guildId)
         reactionConfigCache[guildId] = defaults
         return defaults
+    }
+
+    fun getGraveyardConfig(guildId: String): WatchGraveyardConfig {
+        return graveyardConfigCache.computeIfAbsent(guildId) {
+            transaction(database) {
+                WatchGraveyardConfigs.selectAll()
+                    .where { WatchGraveyardConfigs.guildId eq guildId }
+                    .singleOrNull()
+                    ?.let { row ->
+                        WatchGraveyardConfig(
+                            guildId = row[WatchGraveyardConfigs.guildId],
+                            isPublic = row[WatchGraveyardConfigs.isPublic],
+                            updatedAt = row[WatchGraveyardConfigs.updatedAt],
+                        )
+                    }
+                    ?: WatchGraveyardConfig(guildId = guildId, isPublic = false)
+            }
+        }
+    }
+
+    fun setGraveyardPublic(guildId: String, isPublic: Boolean): WatchGraveyardConfig {
+        val now = System.currentTimeMillis()
+        val updated = WatchGraveyardConfig(guildId = guildId, isPublic = isPublic, updatedAt = now)
+        transaction(database) {
+            val exists = !WatchGraveyardConfigs.selectAll()
+                .where { WatchGraveyardConfigs.guildId eq guildId }
+                .empty()
+            if (exists) {
+                WatchGraveyardConfigs.update({ WatchGraveyardConfigs.guildId eq guildId }) {
+                    it[WatchGraveyardConfigs.isPublic] = isPublic
+                    it[WatchGraveyardConfigs.updatedAt] = now
+                }
+            } else {
+                WatchGraveyardConfigs.insert {
+                    it[WatchGraveyardConfigs.guildId] = guildId
+                    it[WatchGraveyardConfigs.isPublic] = isPublic
+                    it[WatchGraveyardConfigs.updatedAt] = now
+                }
+            }
+        }
+        graveyardConfigCache[guildId] = updated
+        return updated
     }
 
     private fun ResultRow.toTargetReportConfig(): WatchTargetReportConfig = WatchTargetReportConfig(

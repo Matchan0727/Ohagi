@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Killed by Ohagi — 処刑された者たちの墓場</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #fafafa;
+      --surface: #ffffff;
+      --surface-subtle: #f3f4f6;
+      --text: #1f2328;
+      --text-muted: #656d76;
+      --border: #e5e7eb;
+      --accent: #111827;
+      --danger: #dc2626;
+      --danger-soft: #fef2f2;
+      --warn: #d97706;
+      --warn-soft: #fffbeb;
+      --vote: #2563eb;
+      --vote-soft: #eff6ff;
+      --ticket: #7c3aed;
+      --ticket-soft: #f5f3ff;
+      --revived: #059669;
+      --revived-soft: #ecfdf5;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-hover: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    [data-theme="dark"] {
+      --bg: #0f1115;
+      --surface: #171a21;
+      --surface-subtle: #1f242e;
+      --text: #f3f4f6;
+      --text-muted: #9ca3af;
+      --border: #2a303c;
+      --accent: #f9fafb;
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.14);
+      --vote: #60a5fa;
+      --vote-soft: rgba(96, 165, 250, 0.14);
+      --ticket: #a78bfa;
+      --ticket-soft: rgba(167, 139, 250, 0.14);
+      --revived: #34d399;
+      --revived-soft: rgba(52, 211, 153, 0.14);
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      --shadow-hover: 0 10px 28px rgba(0, 0, 0, 0.45);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Inter", "Noto Sans JP", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    .top-bar {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 16px 24px 0;
+      max-width: 1180px;
+      margin: 0 auto;
+    }
+
+    .auth-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .discord-login-btn {
+      background: #5865F2;
+      color: #ffffff;
+      border: none;
+      border-radius: 999px;
+      padding: 7px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      text-decoration: none;
+      box-shadow: var(--shadow);
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+    .discord-login-btn:hover { background: #4752C4; transform: translateY(-1px); }
+    .user-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 12px 4px 6px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .user-chip img {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      object-fit: cover;
+    }
+    .logout-link {
+      color: var(--text-muted);
+      font-size: 12px;
+      text-decoration: none;
+      padding: 4px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .logout-link:hover { color: var(--text); border-color: var(--text-muted); }
+
+    .theme-btn {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 13px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-shadow: var(--shadow);
+    }
+    .theme-btn:hover { border-color: var(--text-muted); }
+
+    header {
+      text-align: center;
+      padding: 20px 20px 28px;
+      max-width: 900px;
+      margin: 0 auto;
+    }
+
+    .brand-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 16px;
+      justify-content: center;
+    }
+
+    .brand-icon {
+      width: 48px;
+      height: 48px;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    h1 {
+      font-size: clamp(2rem, 5vw, 3rem);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      margin: 0;
+    }
+
+    .subtitle {
+      margin: 10px auto 0;
+      color: var(--text-muted);
+      font-size: 15px;
+      max-width: 600px;
+    }
+
+    .guild-switcher {
+      max-width: 1140px;
+      margin: 0 auto 24px;
+      padding: 0 20px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .guild-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+      transition: all 0.15s ease;
+    }
+    .guild-pill:hover {
+      transform: translateY(-1px);
+      border-color: var(--text-muted);
+    }
+    .guild-pill.active {
+      background: var(--accent);
+      color: var(--bg);
+      border-color: var(--accent);
+    }
+    .guild-pill img {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      object-fit: cover;
+    }
+    .guild-pill .count-badge {
+      font-size: 12px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .guild-pill.active .count-badge {
+      background: rgba(255, 255, 255, 0.2);
+      color: inherit;
+    }
+
+    .controls {
+      max-width: 1140px;
+      margin: 0 auto 20px;
+      padding: 0 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      align-items: center;
+    }
+
+    .search-row {
+      width: 100%;
+      max-width: 620px;
+      display: flex;
+      gap: 8px;
+    }
+
+    .search-input {
+      flex: 1;
+      padding: 12px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 15px;
+      box-shadow: var(--shadow);
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--text-muted); }
+
+    .share-btn {
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      box-shadow: var(--shadow);
+    }
+    .share-btn:hover { border-color: var(--text-muted); }
+
+    .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .filter-btn {
+      padding: 6px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .filter-btn.active {
+      background: var(--accent);
+      color: var(--bg);
+      border-color: var(--accent);
+    }
+
+    .stats-strip {
+      max-width: 1140px;
+      margin: 0 auto 28px;
+      padding: 0 20px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+    }
+    .stat-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .stat-value {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .stat-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    main {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 0 20px 64px;
+    }
+
+    .graveyard-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(460px, 1fr));
+      gap: 20px;
+    }
+
+    @media (max-width: 560px) {
+      .graveyard-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .grave-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      display: grid;
+      grid-template-columns: 96px 1fr;
+      gap: 18px;
+      box-shadow: var(--shadow);
+      cursor: pointer;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+    }
+    .grave-card:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-hover);
+      border-color: var(--text-muted);
+    }
+
+    .grave-left {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      border-right: 1px solid var(--border);
+      padding-right: 14px;
+    }
+
+    .avatar-wrap {
+      position: relative;
+      width: 60px;
+      height: 60px;
+      margin-bottom: 10px;
+    }
+    .avatar-img {
+      width: 60px;
+      height: 60px;
+      border-radius: 50%;
+      object-fit: cover;
+      filter: grayscale(100%) contrast(1.05);
+      border: 2px solid var(--border);
+      transition: filter 0.2s ease;
+    }
+    .grave-card:hover .avatar-img {
+      filter: grayscale(0%);
+    }
+    .avatar-fallback {
+      width: 60px;
+      height: 60px;
+      border-radius: 50%;
+      background: var(--surface-subtle);
+      border: 2px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+    }
+    .tomb-badge {
+      position: absolute;
+      right: -4px;
+      bottom: -4px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+    }
+
+    .date-range {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      line-height: 1.35;
+    }
+    .cycle-tag {
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .grave-right {
+      min-width: 0;
+    }
+
+    .name-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .victim-name {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0;
+      word-break: break-word;
+    }
+
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .badge-score { background: var(--danger-soft); color: var(--danger); }
+    .badge-vote { background: var(--vote-soft); color: var(--vote); }
+    .badge-ticket { background: var(--ticket-soft); color: var(--ticket); }
+    .badge-banned { background: var(--danger-soft); color: var(--danger); }
+    .badge-revived { background: var(--revived-soft); color: var(--revived); }
+
+    .epitaph {
+      margin: 0 0 8px;
+      font-size: 14px;
+      color: var(--text);
+    }
+    .epitaph strong { font-weight: 600; }
+
+    .reason-text {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .last-words {
+      margin-top: 10px;
+      padding: 8px 12px;
+      border-left: 3px solid var(--border);
+      background: var(--surface-subtle);
+      border-radius: 0 8px 8px 0;
+      font-size: 13px;
+      color: var(--text);
+      font-style: italic;
+      word-break: break-word;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 64px 20px;
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+      color: var(--text-muted);
+    }
+    .empty-state h2 {
+      margin: 12px 0 6px;
+      font-size: 18px;
+      color: var(--text);
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 1000;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      max-width: 540px;
+      width: 100%;
+      padding: 24px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+      max-height: 90vh;
+      overflow-y: auto;
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .modal-close {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .modal-meta {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin: 14px 0;
+      font-size: 13px;
+    }
+    .modal-meta-item {
+      background: var(--surface-subtle);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .modal-meta-label {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .modal-meta-val {
+      font-weight: 600;
+      margin-top: 2px;
+    }
+
+    footer {
+      text-align: center;
+      padding: 24px 20px 40px;
+      color: var(--text-muted);
+      font-size: 13px;
+      border-top: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <div class="top-bar">
+    <div class="auth-box" id="authBox"></div>
+    <button class="theme-btn" id="themeToggle" type="button">🌙 ダークモード</button>
+  </div>
+
+  <header>
+    <div class="brand-row">
+      <svg class="brand-icon" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M16 54V26a16 16 0 0 1 32 0v28" />
+        <path d="M10 54h44" />
+        <path d="M25 28h14" />
+        <path d="M32 21v14" />
+        <path d="M24 43h16" />
+      </svg>
+      <h1 id="siteTitle">Killed by Ohagi</h1>
+    </div>
+    <p class="subtitle" id="siteSubtitle">おはぎの監視システムによって処刑された者たちの墓場（サーバー別アーカイブ）</p>
+  </header>
+
+  <nav class="guild-switcher" id="guildSwitcher" aria-label="サーバー選択"></nav>
+
+  <section class="controls">
+    <div class="search-row">
+      <input id="searchInput" class="search-input" type="search" placeholder="ユーザー名・処刑理由・遺言で検索..." />
+      <button id="shareBtn" class="share-btn" type="button">🔗 URLコピー</button>
+    </div>
+    <div class="filter-row" id="filterRow">
+      <button class="filter-btn active" data-filter="ALL" type="button">すべて</button>
+      <button class="filter-btn" data-filter="SCORE_100" type="button">💯 違反度100%</button>
+      <button class="filter-btn" data-filter="VOTE" type="button">🗳️ 投票BAN</button>
+      <button class="filter-btn" data-filter="TICKET" type="button">🎟️ 処刑チケット</button>
+      <button class="filter-btn" data-filter="BANNED_NOW" type="button">🪦 現在BAN中</button>
+    </div>
+  </section>
+
+  <section class="stats-strip" id="statsStrip"></section>
+
+  <main>
+    <div class="graveyard-grid" id="graveyardGrid"></div>
+  </main>
+
+  <div class="modal-backdrop" id="detailModal" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modalTitle" style="margin:0;font-size:20px;"></h2>
+        <button class="modal-close" id="modalClose" type="button">閉じる</button>
+      </div>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <footer>
+    Killed by Ohagi — Inspired by Killed by Google · Ohagi Discord Watch System
+  </footer>
+
+  <script>
+    const state = {
+      auth: { oauthConfigured: false, loggedIn: false, user: null },
+      guilds: [],
+      activeGuildId: null,
+      guildData: null,
+      accessError: null,
+      filter: "ALL",
+      query: "",
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    // Theme
+    function initTheme() {
+      const saved = localStorage.getItem("kbo_theme");
+      const preferDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const theme = saved || (preferDark ? "dark" : "light");
+      applyTheme(theme);
+    }
+    function applyTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      $("themeToggle").textContent = theme === "dark" ? "☀️ ライトモード" : "🌙 ダークモード";
+      localStorage.setItem("kbo_theme", theme);
+    }
+    $("themeToggle").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme");
+      applyTheme(cur === "dark" ? "light" : "dark");
+    });
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function fmtDate(ms) {
+      const d = new Date(ms);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}/${m}/${day}`;
+    }
+
+    function fmtDateTime(ms) {
+      const d = new Date(ms);
+      return `${fmtDate(ms)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }
+
+    function fmtRelative(ms) {
+      const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+      if (diffSec < 60) return `${diffSec}秒前`;
+      const min = Math.floor(diffSec / 60);
+      if (min < 60) return `${min}分前`;
+      const hr = Math.floor(min / 60);
+      if (hr < 24) return `${hr}時間前`;
+      const day = Math.floor(hr / 24);
+      if (day < 30) return `${day}日前`;
+      const mon = Math.floor(day / 30);
+      if (mon < 12) return `約${mon}ヶ月前`;
+      return `約${Math.floor(day / 365)}年前`;
+    }
+
+    function fmtDuration(ms) {
+      const totalMin = Math.max(1, Math.floor(ms / 60000));
+      const days = Math.floor(totalMin / 1440);
+      const hours = Math.floor((totalMin % 1440) / 60);
+      const mins = totalMin % 60;
+      if (days > 0) return `${days}日${hours > 0 ? `${hours}時間` : ""}`;
+      if (hours > 0) return `${hours}時間${mins > 0 ? `${mins}分` : ""}`;
+      return `${mins}分`;
+    }
+
+    function triggerBadgeClass(type) {
+      if (type === "VOTE") return "badge-vote";
+      if (type === "TICKET") return "badge-ticket";
+      return "badge-score";
+    }
+
+    function getGuildIdFromPath() {
+      const m = window.location.pathname.match(/^\/graveyard\/(\d+)\/?$/);
+      return m ? m[1] : null;
+    }
+
+    function buildLoginUrl() {
+      const returnTo = encodeURIComponent(window.location.pathname || "/graveyard");
+      return `/auth/discord/login?returnTo=${returnTo}`;
+    }
+
+    function renderAuthBox() {
+      const box = $("authBox");
+      if (state.auth.loggedIn && state.auth.user) {
+        const u = state.auth.user;
+        const avatar = u.avatarUrl ? `<img src="${escapeHtml(u.avatarUrl)}" alt="" />` : `<span>👤</span>`;
+        const returnTo = encodeURIComponent(window.location.pathname || "/graveyard");
+        box.innerHTML = `
+          <span class="user-chip">${avatar}<span>${escapeHtml(u.displayName)}</span></span>
+          <a class="logout-link" href="/auth/discord/logout?returnTo=${returnTo}">ログアウト</a>
+        `;
+      } else if (state.auth.oauthConfigured) {
+        box.innerHTML = `<a class="discord-login-btn" href="${buildLoginUrl()}">🔑 Discordでログイン</a>`;
+      } else {
+        box.innerHTML = "";
+      }
+    }
+
+    function renderGuildSwitcher() {
+      const nav = $("guildSwitcher");
+      if (!state.guilds.length) {
+        nav.innerHTML = "";
+        return;
+      }
+      nav.innerHTML = state.guilds.map((g) => {
+        const active = g.guildId === state.activeGuildId ? "active" : "";
+        const icon = g.iconUrl
+          ? `<img src="${escapeHtml(g.iconUrl)}" alt="" />`
+          : `<span>🪦</span>`;
+        const lockIcon = g.isPublic ? "" : `<span title="メンバー限定">🔒</span>`;
+        return `
+          <button class="guild-pill ${active}" data-guild="${escapeHtml(g.guildId)}" type="button">
+            ${icon}
+            ${lockIcon}
+            <span>${escapeHtml(g.name)}</span>
+            <span class="count-badge">${g.totalKills}</span>
+          </button>
+        `;
+      }).join("");
+
+      nav.querySelectorAll(".guild-pill").forEach((btn) => {
+        btn.addEventListener("click", () => selectGuild(btn.dataset.guild, true));
+      });
+    }
+
+    function renderStats(entries, guild) {
+      const strip = $("statsStrip");
+      if (!guild) {
+        strip.innerHTML = "";
+        return;
+      }
+      let topVictimText = "—";
+      let topVictimSub = "記録なし";
+      let shortestText = "—";
+      let shortestSub = "記録なし";
+
+      if (entries.length > 0) {
+        const byUser = new Map();
+        for (const e of entries) {
+          const cur = byUser.get(e.userId) || { name: e.displayName, count: 0 };
+          cur.count += 1;
+          byUser.set(e.userId, cur);
+        }
+        const top = [...byUser.values()].sort((a, b) => b.count - a.count)[0];
+        topVictimText = `${top.count}回`;
+        topVictimSub = top.name;
+
+        const shortest = [...entries].sort((a, b) => (a.bannedAt - a.startedAt) - (b.bannedAt - b.startedAt))[0];
+        shortestText = fmtDuration(Math.max(0, shortest.bannedAt - shortest.startedAt));
+        shortestSub = `${shortest.displayName} (第${shortest.cycleNumber}回)`;
+      }
+
+      strip.innerHTML = `
+        <div class="stat-card">
+          <div class="stat-label">総処刑回数</div>
+          <div class="stat-value">${guild.totalKills} 回</div>
+          <div class="stat-sub">${escapeHtml(guild.name)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">犠牲者（ユニーク）</div>
+          <div class="stat-value">${guild.uniqueVictims} 人</div>
+          <div class="stat-sub">現在BAN中: ${guild.currentlyBanned} 件</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">最多処刑レコード</div>
+          <div class="stat-value">${escapeHtml(topVictimText)}</div>
+          <div class="stat-sub">${escapeHtml(topVictimSub)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">最短生存記録</div>
+          <div class="stat-value">${escapeHtml(shortestText)}</div>
+          <div class="stat-sub">${escapeHtml(shortestSub)}</div>
+        </div>
+      `;
+    }
+
+    function getFilteredEntries() {
+      const entries = state.guildData?.entries || [];
+      const q = state.query.trim().toLowerCase();
+      return entries.filter((e) => {
+        if (state.filter === "BANNED_NOW" && !e.isCurrentlyBanned) return false;
+        if (state.filter !== "ALL" && state.filter !== "BANNED_NOW" && e.triggerType !== state.filter) return false;
+        if (!q) return true;
+        return (
+          (e.displayName || "").toLowerCase().includes(q) ||
+          (e.username || "").toLowerCase().includes(q) ||
+          (e.reason || "").toLowerCase().includes(q) ||
+          (e.lastWords || "").toLowerCase().includes(q)
+        );
+      });
+    }
+
+    function renderGrid() {
+      const grid = $("graveyardGrid");
+      if (state.accessError) {
+        const err = state.accessError;
+        if (err.error === "auth_required") {
+          const loginBtn = state.auth.oauthConfigured
+            ? `<p style="margin-top:18px;"><a class="discord-login-btn" href="${buildLoginUrl()}">🔑 Discordでログインして閲覧する</a></p>`
+            : `<p style="margin-top:12px;font-size:13px;">※ 管理者が Discord OAuth 設定（<code>DISCORD_OAUTH_CLIENT_SECRET</code>）を完了するとログイン可能になります。</p>`;
+          grid.innerHTML = `
+            <div class="empty-state" style="grid-column:1/-1;">
+              <div style="font-size:40px;">🔒</div>
+              <h2>${escapeHtml(err.guildName || "このサーバー")} の墓場はメンバー限定です</h2>
+              <p>${escapeHtml(err.message)}</p>
+              ${loginBtn}
+            </div>
+          `;
+          return;
+        }
+        grid.innerHTML = `
+          <div class="empty-state" style="grid-column:1/-1;">
+            <div style="font-size:40px;">🚫</div>
+            <h2>アクセス権限がありません</h2>
+            <p>${escapeHtml(err.message)}</p>
+          </div>
+        `;
+        return;
+      }
+      const entries = getFilteredEntries();
+      if (!state.guildData) {
+        const hint = !state.auth.loggedIn && state.auth.oauthConfigured
+          ? `<p>非公開（メンバー限定）のサーバーを閲覧するには Discord でログインしてください。</p><p style="margin-top:16px;"><a class="discord-login-btn" href="${buildLoginUrl()}">🔑 Discordでログイン</a></p>`
+          : `<p>閲覧可能なサーバーがまだありません（公開設定は Discord の <code>/watch config graveyard</code> で変更できます）。</p>`;
+        grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><div style="font-size:36px;">🪦</div><h2>表示できるサーバーがありません</h2>${hint}</div>`;
+        return;
+      }
+      if (!entries.length) {
+        grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><div style="font-size:36px;">🕊️</div><h2>該当する墓碑はありません</h2><p>このサーバー（または絞り込み条件）ではまだ誰も処刑されていません。</p></div>`;
+        return;
+      }
+
+      grid.innerHTML = entries.map((e) => {
+        const survived = fmtDuration(Math.max(0, e.bannedAt - e.startedAt));
+        const rel = fmtRelative(e.bannedAt);
+        const avatar = e.avatarUrl
+          ? `<img class="avatar-img" src="${escapeHtml(e.avatarUrl)}" alt="${escapeHtml(e.displayName)}" loading="lazy" />`
+          : `<div class="avatar-fallback">🪦</div>`;
+        const statusBadge = e.isCurrentlyBanned
+          ? `<span class="badge badge-banned">BAN中</span>`
+          : `<span class="badge badge-revived">復活済</span>`;
+        const lastWordsHtml = e.lastWords
+          ? `<div class="last-words">「${escapeHtml(e.lastWords)}」</div>`
+          : "";
+
+        return `
+          <article class="grave-card" data-cycle-id="${e.cycleId}">
+            <div class="grave-left">
+              <div class="avatar-wrap">
+                ${avatar}
+                <span class="tomb-badge" title="Killed by Ohagi">🪦</span>
+              </div>
+              <div class="date-range">${fmtDate(e.startedAt)}<br/>— ${fmtDate(e.bannedAt)}</div>
+              <span class="cycle-tag">第${e.cycleNumber}回</span>
+            </div>
+            <div class="grave-right">
+              <div class="name-row">
+                <h2 class="victim-name">${escapeHtml(e.displayName)}</h2>
+                <span class="badge ${triggerBadgeClass(e.triggerType)}">${escapeHtml(e.triggerLabel)}</span>
+                ${statusBadge}
+              </div>
+              <p class="epitaph"><strong>${rel}</strong>に処刑（生存期間: <strong>${survived}</strong> / 違反度 ${e.scoreAtBan.toFixed(1)}%）。</p>
+              <p class="reason-text">${escapeHtml(e.reason)}</p>
+              ${lastWordsHtml}
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      grid.querySelectorAll(".grave-card").forEach((card) => {
+        card.addEventListener("click", () => {
+          const cid = Number(card.dataset.cycleId);
+          const entry = entries.find((x) => x.cycleId === cid);
+          if (entry) openModal(entry);
+        });
+      });
+    }
+
+    function openModal(e) {
+      $("modalTitle").textContent = `${e.displayName} — 第${e.cycleNumber}回処刑記録`;
+      const survived = fmtDuration(Math.max(0, e.bannedAt - e.startedAt));
+      const statusText = e.isCurrentlyBanned
+        ? "🪦 現在BAN中"
+        : e.rejoinedAt
+          ? `✅ 復活済 (${fmtDateTime(e.rejoinedAt)})`
+          : e.unbannedAt
+            ? `🔓 BAN解除済 (${fmtDateTime(e.unbannedAt)})`
+            : "アーカイブ済";
+      $("modalBody").innerHTML = `
+        <div style="display:flex;align-items:center;gap:14px;margin-bottom:14px;">
+          ${e.avatarUrl ? `<img src="${escapeHtml(e.avatarUrl)}" alt="" style="width:56px;height:56px;border-radius:50%;border:2px solid var(--border);" />` : `<div class="avatar-fallback">🪦</div>`}
+          <div>
+            <div style="font-weight:700;font-size:16px;">${escapeHtml(e.displayName)}</div>
+            <div style="font-size:12px;color:var(--text-muted);">@${escapeHtml(e.username)} · ID: ${escapeHtml(e.userId)}</div>
+          </div>
+        </div>
+        <div class="modal-meta">
+          <div class="modal-meta-item"><div class="modal-meta-label">処刑種別</div><div class="modal-meta-val">${escapeHtml(e.triggerLabel)}</div></div>
+          <div class="modal-meta-item"><div class="modal-meta-label">現在の状態</div><div class="modal-meta-val">${statusText}</div></div>
+          <div class="modal-meta-item"><div class="modal-meta-label">監視開始</div><div class="modal-meta-val">${fmtDateTime(e.startedAt)}</div></div>
+          <div class="modal-meta-item"><div class="modal-meta-label">処刑日時</div><div class="modal-meta-val">${fmtDateTime(e.bannedAt)}</div></div>
+          <div class="modal-meta-item"><div class="modal-meta-label">生存期間</div><div class="modal-meta-val">${survived}</div></div>
+          <div class="modal-meta-item"><div class="modal-meta-label">処刑時違反度 / AI違反数</div><div class="modal-meta-val">${e.scoreAtBan.toFixed(1)}% / ${e.violationCount}件</div></div>
+        </div>
+        <div style="margin-top:12px;">
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">処刑理由</div>
+          <div style="background:var(--surface-subtle);padding:12px;border-radius:10px;font-size:14px;white-space:pre-wrap;word-break:break-word;">${escapeHtml(e.reason)}</div>
+        </div>
+        ${e.lastWords ? `
+          <div style="margin-top:12px;">
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">💬 遺言（Last Words）</div>
+            <div class="last-words" style="margin-top:0;font-size:14px;white-space:pre-wrap;">「${escapeHtml(e.lastWords)}」</div>
+          </div>
+        ` : ""}
+      `;
+      $("detailModal").classList.add("open");
+    }
+
+    $("modalClose").addEventListener("click", () => $("detailModal").classList.remove("open"));
+    $("detailModal").addEventListener("click", (ev) => {
+      if (ev.target === $("detailModal")) $("detailModal").classList.remove("open");
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") $("detailModal").classList.remove("open");
+    });
+
+    $("searchInput").addEventListener("input", (ev) => {
+      state.query = ev.target.value;
+      renderGrid();
+    });
+
+    $("filterRow").querySelectorAll(".filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.filter = btn.dataset.filter;
+        $("filterRow").querySelectorAll(".filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        renderGrid();
+      });
+    });
+
+    $("shareBtn").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        const orig = $("shareBtn").textContent;
+        $("shareBtn").textContent = "✅ コピー済";
+        setTimeout(() => ($("shareBtn").textContent = orig), 1500);
+      } catch (_) {}
+    });
+
+    async function selectGuild(guildId, pushHistory) {
+      state.activeGuildId = guildId;
+      state.accessError = null;
+      renderGuildSwitcher();
+      if (pushHistory && guildId) {
+        const targetPath = `/graveyard/${guildId}`;
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({ guildId }, "", targetPath);
+        }
+      }
+      renderAuthBox();
+      $("graveyardGrid").innerHTML = `<div class="empty-state" style="grid-column:1/-1;">読み込み中...</div>`;
+      try {
+        const res = await fetch(`/api/graveyard/guilds/${encodeURIComponent(guildId)}`);
+        if (res.status === 401 || res.status === 403) {
+          state.guildData = null;
+          state.accessError = await res.json();
+          renderStats([], null);
+          renderGrid();
+          return;
+        }
+        if (!res.ok) throw new Error("Not found");
+        state.guildData = await res.json();
+        document.title = `Killed by Ohagi — ${state.guildData.guild.name}`;
+        renderStats(state.guildData.entries, state.guildData.guild);
+        renderGrid();
+      } catch (e) {
+        state.guildData = null;
+        renderStats([], null);
+        renderGrid();
+      }
+    }
+
+    async function bootstrap() {
+      initTheme();
+      try {
+        const authRes = await fetch("/api/auth/me");
+        if (authRes.ok) {
+          state.auth = await authRes.json();
+        }
+        renderAuthBox();
+
+        const res = await fetch("/api/graveyard/guilds");
+        const data = await res.json();
+        state.guilds = data.guilds || [];
+        if (data.botName) {
+          $("siteTitle").textContent = `Killed by ${data.botName}`;
+        }
+        const pathGuildId = getGuildIdFromPath();
+        const initialId = pathGuildId || (state.guilds[0]?.guildId ?? null);
+        if (initialId) {
+          await selectGuild(initialId, false);
+        } else {
+          renderGuildSwitcher();
+          renderGrid();
+        }
+      } catch (err) {
+        $("graveyardGrid").innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h2>読み込みに失敗しました</h2><p>しばらくしてから再読み込みしてください。</p></div>`;
+      }
+    }
+
+    window.addEventListener("popstate", () => {
+      const gid = getGuildIdFromPath();
+      if (gid && gid !== state.activeGuildId) {
+        selectGuild(gid, false);
+      }
+    });
+
+    bootstrap();
+  </script>
+</body>
+</html>

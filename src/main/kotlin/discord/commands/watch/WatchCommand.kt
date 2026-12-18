@@ -64,6 +64,7 @@ class WatchCommand : SlashCommand() {
             WatchConfigPrefilterSub(),
             WatchConfigVcSub(),
             WatchConfigReactionSub(),
+            WatchConfigGraveyardSub(),
             // score グループ
             WatchScoreAdjustSub(),
             // ai グループ
@@ -1111,6 +1112,49 @@ private class WatchConfigReactionSub : SlashCommand() {
             append("-# ※ 隠れ監視対象ユーザーのメッセージにはリアクションは付与されません。\n")
             append("-# ※ 例: `/watch config reaction enabled:true low_emoji:⚠️ medium_emoji:🚨 high_emoji:💀`")
         }
+    }
+}
+
+private class WatchConfigGraveyardSub : SlashCommand() {
+    init {
+        name = "graveyard"
+        help = "処刑アーカイブサイト（Killed by Ohagi）の公開設定を確認・変更します。"
+        subcommandGroup = configGroup()
+        options = listOf(
+            OptionData(OptionType.BOOLEAN, "public", "true で誰でも閲覧可能、false でDiscordログイン済みサーバーメンバー限定（デフォルト false）", false),
+        )
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        guild!!
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val publicOpt = event.getOption("public")?.asBoolean
+        val cfg = if (publicOpt != null) {
+            watchConfigService.setGraveyardPublic(guild.id, publicOpt)
+        } else {
+            watchConfigService.getGraveyardConfig(guild.id)
+        }
+
+        val stateLabel = if (cfg.isPublic) {
+            "🌐 **公開**（ログイン不要で誰でも閲覧可能）"
+        } else {
+            "🔒 **非公開（サーバーメンバー限定）**（Discord OAuth ログイン必須）"
+        }
+        val path = "/graveyard/${guild.id}"
+        val body = buildString {
+            append("- **公開設定**: $stateLabel\n")
+            append("- **このサーバーの墓場パス**: `$path`\n\n")
+            append("-# 変更: `/watch config graveyard public:true`（公開） / `public:false`（メンバー限定）")
+        }
+        replyEph(
+            event,
+            if (publicOpt != null) "🪦 処刑アーカイブ公開設定を更新しました" else "🪦 処刑アーカイブ公開設定",
+            body,
+            if (publicOpt != null) Color(0x2E, 0xCC, 0x71) else Color(0x36, 0xB8, 0xFA),
+        )
     }
 }
 

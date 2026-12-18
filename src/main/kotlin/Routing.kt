@@ -8,14 +8,13 @@ import io.ktor.server.request.receiveText
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import jp.simplespace.discord.OhagiBot
+import jp.simplespace.web.configureGraveyardRoutes
 import kotlinx.serialization.json.Json
 import java.util.logging.Logger
 
 fun Application.configureRouting() {
     routing {
-        get("/") {
-            call.respondText("Hello World!")
-        }
+        configureGraveyardRoutes()
         post("/switchbot") {
             val event = call.receive<SwitchBotEvent>()
             if (event.context.deviceMac != environment.config.config("switchbot").property("mac_address").getString()) {
