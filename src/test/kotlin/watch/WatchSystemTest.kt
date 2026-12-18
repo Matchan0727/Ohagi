@@ -897,4 +897,30 @@ class WatchSystemTest {
         assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
         assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
     }
+
+    @Test
+    fun testApplicationYamlDefaults() {
+        val config = io.ktor.server.config.yaml.YamlConfig("application.yaml")
+        assertNotNull(config)
+        assertEquals("8080", config.property("ktor.deployment.port").getString())
+        assertEquals("jdbc:mysql://localhost:3306/ohagi", config.property("db.url").getString())
+        assertEquals("ohagi", config.property("db.user").getString())
+        assertEquals("", config.property("db.password").getString())
+        assertEquals("", config.property("discord.token").getString())
+        assertEquals("http://localhost:8000", config.property("rvc_api.base_url").getString())
+        assertEquals("", config.property("billing.bigquery_table").getString())
+
+        val aiSettings = GeminiClientSettings.fromApplicationConfig(config)
+        assertEquals("enterprise", aiSettings.provider)
+        assertEquals("gemini-4-hydrogen", aiSettings.model)
+        assertEquals("global", aiSettings.gcpLocation)
+        assertEquals("LOW", aiSettings.defaultThinkingLevel)
+        assertEquals(null, aiSettings.taskOverrides[AiTaskType.MODERATION]?.model)
+        assertEquals("LOW", aiSettings.taskOverrides[AiTaskType.MODERATION]?.thinkingLevel)
+        assertEquals(1024, aiSettings.taskOverrides[AiTaskType.MODERATION]?.maxOutputTokens)
+        assertEquals("MEDIUM", aiSettings.taskOverrides[AiTaskType.APPEAL]?.thinkingLevel)
+        assertEquals(1536, aiSettings.taskOverrides[AiTaskType.APPEAL]?.maxOutputTokens)
+        assertEquals("gemini-4-live", aiSettings.taskOverrides[AiTaskType.LIVE_CHAT]?.model)
+        assertEquals("MINIMAL", aiSettings.taskOverrides[AiTaskType.LIVE_CHAT]?.thinkingLevel)
+    }
 }

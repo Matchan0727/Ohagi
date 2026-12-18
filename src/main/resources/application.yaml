@@ -3,19 +3,59 @@ ktor:
     modules:
       - jp.simplespace.ApplicationKt.module
   deployment:
-    port: 8080
+    port: "$PORT:8080"
 
 db:
-  url: ${DB_URL}
-  user: ${DB_USER}
-  password: ${DB_PASSWORD}
+  url: "$DB_URL:jdbc:mysql://localhost:3306/ohagi"
+  user: "$DB_USER:ohagi"
+  password: "$DB_PASSWORD:"
 
 discord:
-  token: ${DISCORD_TOKEN}
-  owner_id: ${DISCORD_OWNER_ID}
+  token: "$DISCORD_TOKEN:"
+  owner_id: "$DISCORD_OWNER_ID:"
+  oauth_client_id: "$DISCORD_OAUTH_CLIENT_ID:"
+  oauth_client_secret: "$DISCORD_OAUTH_CLIENT_SECRET:"
+  oauth_redirect_uri: "$DISCORD_OAUTH_REDIRECT_URI:"
+  oauth_session_secret: "$DISCORD_OAUTH_SESSION_SECRET:"
 
 rvc_api:
-  base_url: ${RVC_API_BASE_URL}
+  base_url: "$RVC_API_BASE_URL:http://localhost:8000"
 
 switchbot:
-  mac_address: ${SWITCHBOT_MAC_ADDRESS}
+  mac_address: "$SWITCHBOT_MAC_ADDRESS:"
+
+ai:
+  # "enterprise" (Vertex AI / Gemini Enterprise) または "gemini_api" (Google AI Studio)
+  provider: "$AI_PROVIDER:enterprise"
+  model: "$AI_MODEL:gemini-4-hydrogen"
+  google_api_key: "$GOOGLE_API_KEY:"
+  gcp_project_id: "$GCP_PROJECT_ID:"
+  gcp_location: "$GCP_LOCATION:global"
+  thinking_level: "$AI_THINKING_LEVEL:LOW"
+  max_output_tokens: "$AI_MAX_OUTPUT_TOKENS:1024"
+  tasks:
+    moderation:
+      model: "$AI_MODERATION_MODEL:"
+      thinking_level: "$AI_MODERATION_THINKING_LEVEL:LOW"
+      max_output_tokens: "$AI_MODERATION_MAX_OUTPUT_TOKENS:1024"
+    vc_moderation:
+      model: "$AI_VC_MODERATION_MODEL:"
+      thinking_level: "$AI_VC_MODERATION_THINKING_LEVEL:LOW"
+      max_output_tokens: "$AI_VC_MODERATION_MAX_OUTPUT_TOKENS:1024"
+    appeal:
+      model: "$AI_APPEAL_MODEL:"
+      thinking_level: "$AI_APPEAL_THINKING_LEVEL:MEDIUM"
+      max_output_tokens: "$AI_APPEAL_MAX_OUTPUT_TOKENS:1536"
+    chat:
+      model: "$AI_CHAT_MODEL:"
+      thinking_level: "$AI_CHAT_THINKING_LEVEL:LOW"
+      max_output_tokens: "$AI_CHAT_MAX_OUTPUT_TOKENS:1024"
+    live:
+      model: "$AI_LIVE_MODEL:gemini-4-live"
+      thinking_level: "$AI_LIVE_THINKING_LEVEL:MINIMAL"
+      location: "$AI_LIVE_LOCATION:"
+
+billing:
+  bigquery_table: "$GCP_BILLING_BQ_TABLE:"
+  bigquery_project: "$GCP_BILLING_BQ_PROJECT:"
+  credentials_path: "$GCP_BILLING_CREDENTIALS_PATH:"
