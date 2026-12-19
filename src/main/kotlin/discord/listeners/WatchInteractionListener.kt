@@ -392,8 +392,10 @@ class WatchInteractionListener : ListenerAdapter() {
 
         if (event.name == "live" && event.subcommandName == "config" && event.focusedOption.name == "model") {
             val typed = event.focusedOption.value.lowercase()
+            val models = OhagiBot.aiModerationClient?.listAvailableModels(liveOnly = true)
+                ?: jp.simplespace.ai.LiveVoiceChatManager.RECOMMENDED_LIVE_MODELS
             val candidates = listOf("default" to "default (既定値 gemini-4-live / 環境変数へ戻す)") +
-                jp.simplespace.ai.LiveVoiceChatManager.RECOMMENDED_LIVE_MODELS.map { it to it }
+                models.map { it to it }
             val choices = candidates
                 .filter { (value, label) -> typed.isBlank() || value.lowercase().contains(typed) || label.lowercase().contains(typed) }
                 .take(25)
@@ -474,8 +476,11 @@ class WatchInteractionListener : ListenerAdapter() {
             event.focusedOption.name == "model"
         ) {
             val typed = event.focusedOption.value.lowercase()
+            val isLiveTask = event.getOption("task")?.asString.equals("LIVE_CHAT", ignoreCase = true)
+            val models = OhagiBot.aiModerationClient?.listAvailableModels(liveOnly = isLiveTask)
+                ?: if (isLiveTask) jp.simplespace.ai.LiveVoiceChatManager.RECOMMENDED_LIVE_MODELS else GeminiClientSettings.RECOMMENDED_MODELS
             val candidates = listOf("default" to "default (application.yaml / 環境変数の既定値へ戻す)") +
-                GeminiClientSettings.RECOMMENDED_MODELS.map { it to it }
+                models.map { it to it }
             val choices = candidates
                 .filter { (value, label) -> typed.isBlank() || value.lowercase().contains(typed) || label.lowercase().contains(typed) }
                 .take(25)

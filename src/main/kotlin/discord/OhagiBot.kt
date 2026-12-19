@@ -96,7 +96,9 @@ object OhagiBot {
         this.discordConfig = config.config("discord")
         setupAudioPlayerManager()
         rvcApiClient = setupRvcApiClient()
-        aiModerationClient = GeminiModerationClient(GeminiClientSettings.fromApplicationConfig(config))
+        aiModerationClient = GeminiModerationClient(GeminiClientSettings.fromApplicationConfig(config)).also {
+            it.refreshAvailableModelsAsync()
+        }
         messageBatchBuffer = MessageBatchBuffer(
             aiClientProvider = { aiModerationClient },
             onTicketSuggested = { guild, target, victimId, reason, scoreEventId, excerpt ->

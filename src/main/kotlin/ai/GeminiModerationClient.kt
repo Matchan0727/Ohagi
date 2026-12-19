@@ -4,6 +4,7 @@ import com.google.genai.Client
 import com.google.genai.types.Content
 import com.google.genai.types.GenerateContentConfig
 import com.google.genai.types.GenerateContentResponse
+import com.google.genai.types.ListModelsConfig
 import com.google.genai.types.Part
 import com.google.genai.types.Schema
 import com.google.genai.types.ThinkingConfig
@@ -13,8 +14,10 @@ import jp.simplespace.aiUsageService
 import jp.simplespace.db.AiTaskType
 import jp.simplespace.discord.OhagiBot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class GeminiTaskOverrideSettings(
     val model: String? = null,
@@ -162,8 +165,86 @@ class GeminiModerationClient(
 
     private val client: Client? by lazy { buildClient() }
 
+    @Volatile
+    private var cachedStandardModels: List<String>? = null
+
+    @Volatile
+    private var cachedLiveModels: List<String>? = null
+
+    @Volatile
+    private var lastModelFetchSuccessMs: Long = 0L
+
+    @Volatile
+    private var lastModelFetchAttemptMs: Long = 0L
+
+    private val modelRefreshInFlight = AtomicBoolean(false)
+
     override val isConfigured: Boolean
         get() = client != null
+
+    override fun listAvailableModels(liveOnly: Boolean): List<String> {
+        val now = System.currentTimeMillis()
+        val hasFreshCache = lastModelFetchSuccessMs > 0L && (now - lastModelFetchSuccessMs) < MODEL_CACHE_TTL_MS
+        val pastErrorCooldown = (now - lastModelFetchAttemptMs) >= MODEL_REFRESH_ERROR_COOLDOWN_MS
+        if (!hasFreshCache && pastErrorCooldown) {
+            refreshAvailableModelsAsync()
+        }
+        return if (liveOnly) {
+            cachedLiveModels ?: LiveVoiceChatManager.RECOMMENDED_LIVE_MODELS
+        } else {
+            cachedStandardModels ?: GeminiClientSettings.RECOMMENDED_MODELS
+        }
+    }
+
+    override fun refreshAvailableModelsAsync() {
+        val sdkClient = client ?: return
+        if (!modelRefreshInFlight.compareAndSet(false, true)) return
+        lastModelFetchAttemptMs = System.currentTimeMillis()
+        OhagiBot.scope.launch(Dispatchers.IO) {
+            try {
+                val standardDiscovered = linkedSetOf<String>()
+                val liveDiscovered = linkedSetOf<String>()
+                val pager = sdkClient.models.list(
+                    ListModelsConfig.builder()
+                        .pageSize(100)
+                        .build()
+                )
+                var count = 0
+                for (model in pager) {
+                    count++
+                    if (count > MAX_LISTED_MODELS) break
+                    val rawName = model.name().orElse(null) ?: continue
+                    val modelId = normalizeModelId(rawName)
+                    if (modelId.isBlank()) continue
+                    val actions = model.supportedActions().orElse(emptyList())
+                    if (isSelectableLiveModel(modelId, actions)) {
+                        liveDiscovered += modelId
+                    } else if (isSelectableStandardModel(modelId, actions)) {
+                        standardDiscovered += modelId
+                    }
+                }
+                if (standardDiscovered.isNotEmpty() || liveDiscovered.isNotEmpty()) {
+                    cachedStandardModels = sortAndMergeModels(standardDiscovered, GeminiClientSettings.RECOMMENDED_MODELS)
+                    cachedLiveModels = sortAndMergeModels(liveDiscovered, LiveVoiceChatManager.RECOMMENDED_LIVE_MODELS)
+                    lastModelFetchSuccessMs = System.currentTimeMillis()
+                    OhagiBot.logger.info(
+                        "Gemini APIからモデル一覧を更新しました: standard={}件, live={}件",
+                        standardDiscovered.size,
+                        liveDiscovered.size,
+                    )
+                } else {
+                    OhagiBot.logger.debug("Gemini APIモデル一覧が空だったため固定リストを使用します")
+                }
+            } catch (e: Exception) {
+                OhagiBot.logger.warn(
+                    "Gemini APIからのモデル一覧取得に失敗しました（固定リストへフォールバックします）: {}",
+                    e.message,
+                )
+            } finally {
+                modelRefreshInFlight.set(false)
+            }
+        }
+    }
 
     private fun buildClient(): Client? {
         return runCatching {
@@ -581,6 +662,87 @@ class GeminiModerationClient(
                     )
                 )
                 .build()
+        }
+
+        private const val MODEL_CACHE_TTL_MS = 60L * 60L * 1000L // 1時間
+        private const val MODEL_REFRESH_ERROR_COOLDOWN_MS = 5L * 60L * 1000L // 失敗時は5分クールダウン
+        private const val MAX_LISTED_MODELS = 500
+
+        private val STANDARD_EXCLUDED_KEYWORDS = listOf(
+            "embedding",
+            "imagen",
+            "veo",
+            "aqa",
+            "tts",
+            "transcribe",
+            "translate",
+            "robotics",
+            "computer-use",
+            "deep-research",
+            "nano-banana",
+            "live",
+            "native-audio",
+            "dialog",
+            "image-generation",
+            "tuning",
+        )
+
+        private val LIVE_EXCLUDED_KEYWORDS = listOf(
+            "embedding",
+            "imagen",
+            "veo",
+            "transcribe",
+            "translate",
+        )
+
+        private val GEMINI_VERSION_REGEX = Regex("""^gemini-(\d+)(?:\.(\d+))?""", RegexOption.IGNORE_CASE)
+
+        fun normalizeModelId(rawName: String): String =
+            rawName.trim().substringAfterLast("/").trim()
+
+        fun isSelectableStandardModel(modelId: String, supportedActions: List<String> = emptyList()): Boolean {
+            val lower = modelId.lowercase()
+            if (!lower.startsWith("gemini-")) return false
+            if (STANDARD_EXCLUDED_KEYWORDS.any { lower.contains(it) }) return false
+            if (supportedActions.isNotEmpty() && supportedActions.none { it.equals("generateContent", ignoreCase = true) }) {
+                return false
+            }
+            return true
+        }
+
+        fun isSelectableLiveModel(modelId: String, supportedActions: List<String> = emptyList()): Boolean {
+            val lower = modelId.lowercase()
+            if (!lower.startsWith("gemini-")) return false
+            if (LIVE_EXCLUDED_KEYWORDS.any { lower.contains(it) }) return false
+            return supportedActions.any { it.equals("bidiGenerateContent", ignoreCase = true) } ||
+                lower.contains("live") ||
+                lower.contains("native-audio")
+        }
+
+        private fun extractVersionKey(modelId: String): Pair<Int, Int> {
+            val match = GEMINI_VERSION_REGEX.find(modelId) ?: return 0 to 0
+            val major = match.groupValues[1].toIntOrNull() ?: 0
+            val minor = match.groupValues[2].toIntOrNull() ?: 0
+            return major to minor
+        }
+
+        fun sortAndMergeModels(discovered: Collection<String>, recommended: List<String>): List<String> {
+            val recommendedIndex = recommended.withIndex().associate { (idx, id) -> id.lowercase() to idx }
+            val merged = linkedMapOf<String, String>()
+            for (id in discovered) {
+                val trimmed = id.trim()
+                if (trimmed.isNotEmpty()) merged.putIfAbsent(trimmed.lowercase(), trimmed)
+            }
+            for (id in recommended) {
+                val trimmed = id.trim()
+                if (trimmed.isNotEmpty()) merged.putIfAbsent(trimmed.lowercase(), trimmed)
+            }
+            return merged.values.sortedWith(
+                compareByDescending<String> { extractVersionKey(it).first }
+                    .thenByDescending { extractVersionKey(it).second }
+                    .thenBy { recommendedIndex[it.lowercase()] ?: Int.MAX_VALUE }
+                    .thenBy { it.lowercase() }
+            )
         }
     }
 }

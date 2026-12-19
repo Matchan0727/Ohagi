@@ -237,6 +237,9 @@ interface AiModerationClient {
         overrideModel: String? = null,
         overrideThinkingLevel: String? = null,
     ): AiTaskRuntimeConfig
+    fun listAvailableModels(liveOnly: Boolean = false): List<String> =
+        if (liveOnly) LiveVoiceChatManager.RECOMMENDED_LIVE_MODELS else GeminiClientSettings.RECOMMENDED_MODELS
+    fun refreshAvailableModelsAsync() {}
     suspend fun evaluate(request: ModerationEvaluationRequest): Pair<ModerationEvaluationResult, String>?
     suspend fun reviewAppeal(request: AppealReviewRequest): Pair<AppealReviewResult, String>?
     suspend fun chat(request: ChatRequest): String?

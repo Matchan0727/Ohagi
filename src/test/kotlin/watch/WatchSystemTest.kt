@@ -923,4 +923,31 @@ class WatchSystemTest {
         assertEquals("gemini-4-live", aiSettings.taskOverrides[AiTaskType.LIVE_CHAT]?.model)
         assertEquals("MINIMAL", aiSettings.taskOverrides[AiTaskType.LIVE_CHAT]?.thinkingLevel)
     }
+
+    @Test
+    fun testDynamicModelListFilteringAndSorting() {
+        assertEquals("gemini-4-hydrogen", GeminiModerationClient.normalizeModelId("models/gemini-4-hydrogen"))
+        assertEquals("gemini-4.5-pro", GeminiModerationClient.normalizeModelId("publishers/google/models/gemini-4.5-pro"))
+
+        assertTrue(GeminiModerationClient.isSelectableStandardModel("gemini-4.5-pro", listOf("generateContent")))
+        assertTrue(GeminiModerationClient.isSelectableStandardModel("gemini-4-hydrogen", emptyList()))
+        assertFalse(GeminiModerationClient.isSelectableStandardModel("gemini-embedding-001", listOf("embedContent")))
+        assertFalse(GeminiModerationClient.isSelectableStandardModel("imagen-4.0-generate", listOf("predict")))
+        assertFalse(GeminiModerationClient.isSelectableStandardModel("gemini-4-live", listOf("bidiGenerateContent")))
+        assertFalse(GeminiModerationClient.isSelectableStandardModel("gemini-2.5-flash-tts", listOf("generateContent")))
+
+        assertTrue(GeminiModerationClient.isSelectableLiveModel("gemini-4-live", listOf("bidiGenerateContent")))
+        assertTrue(GeminiModerationClient.isSelectableLiveModel("gemini-4.5-live", emptyList()))
+        assertFalse(GeminiModerationClient.isSelectableLiveModel("gemini-4-live-translate", listOf("bidiGenerateContent")))
+        assertFalse(GeminiModerationClient.isSelectableLiveModel("gemini-4-hydrogen", listOf("generateContent")))
+
+        val sorted = GeminiModerationClient.sortAndMergeModels(
+            discovered = listOf("gemini-2.5-flash", "gemini-4.5-pro", "gemini-5-flash", "gemini-4-hydrogen"),
+            recommended = GeminiClientSettings.RECOMMENDED_MODELS,
+        )
+        assertEquals("gemini-5-flash", sorted[0])
+        assertEquals("gemini-4.5-pro", sorted[1])
+        assertEquals("gemini-4-hydrogen", sorted[2])
+        assertTrue(sorted.contains("gemini-3.5-flash-lite"))
+    }
 }
