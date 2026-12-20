@@ -742,13 +742,19 @@ class WatchCycleService(private val database: Database) {
         items to total
     }
 
-    fun sumAiViolationDeltaBetween(targetId: Long, fromMillis: Long, toMillis: Long): Double = transaction(database) {
+    fun sumAiViolationDeltaBetween(
+        targetId: Long,
+        fromMillis: Long,
+        toMillis: Long,
+        cycleId: Long? = null,
+    ): Double = transaction(database) {
         WatchScoreEvents.selectAll()
             .where {
-                (WatchScoreEvents.targetId eq targetId) and
+                val base = (WatchScoreEvents.targetId eq targetId) and
                     (WatchScoreEvents.eventType eq WatchScoreEventType.AI_VIOLATION.name) and
                     (WatchScoreEvents.createdAt greaterEq fromMillis) and
                     (WatchScoreEvents.createdAt less toMillis)
+                if (cycleId != null) base and (WatchScoreEvents.cycleId eq cycleId) else base
             }
             .sumOf { it[WatchScoreEvents.delta] }
     }

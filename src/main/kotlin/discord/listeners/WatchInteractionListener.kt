@@ -957,6 +957,20 @@ class WatchInteractionListener : ListenerAdapter() {
             return
         }
         val note = event.getValue("feedback_note")?.asString?.trim()?.takeIf { it.isNotEmpty() }
+        val validationError = watchAiService.validateFeedbackSubmission(
+            guildId = guild.id,
+            reviewerUserId = event.user.id,
+            scoreEventId = sourceEvent?.id,
+            messageContent = messageContent,
+            note = note,
+            isBotOwner = WatchPermissions.isBotOwner(event.user.id),
+        )
+        if (validationError != null) {
+            event.replyComponents(
+                simpleTitleAndDescriptionContainer("登録できません", validationError, Color.RED)
+            ).useComponentsV2().setEphemeral(true).queue()
+            return
+        }
         val applyDiff = sourceEvent != null &&
             event.getValue("feedback_apply_diff")?.asStringList?.firstOrNull() == "YES"
         val originalDelta = sourceEvent?.delta ?: 0.0
@@ -977,9 +991,11 @@ class WatchInteractionListener : ListenerAdapter() {
         event.deferReply(true).queue { hook ->
             OhagiBot.scope.launch {
                 var diffNote = ""
+                var appliedDiff: Double? = null
                 if (applyDiff) {
                     val diff = expectedDelta - originalDelta
                     if (diff != 0.0) {
+                        appliedDiff = diff
                         WatchOrchestrator.applyScoreChange(
                             guild = guild,
                             target = target,
@@ -994,6 +1010,7 @@ class WatchInteractionListener : ListenerAdapter() {
                     }
                 }
                 var reevalNote = ""
+                var reevalSummary: String? = null
                 if (verdict == AiFeedbackVerdict.MISSED && sourceEvent == null) {
                     val reeval = WatchOrchestrator.reevaluateMissedFeedback(
                         guild = guild,
@@ -1002,8 +1019,16 @@ class WatchInteractionListener : ListenerAdapter() {
                         rawInputText = messageContent,
                         preferredChannel = event.channel as? net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel,
                     )
+                    reevalSummary = reeval.summaryJa
                     reevalNote = "\n- 🔄 **見逃し再審査**: ${reeval.summaryJa}"
                 }
+                WatchOrchestrator.notifyFeedbackAudit(
+                    guild = guild,
+                    target = target,
+                    feedback = fb,
+                    diffApplied = appliedDiff,
+                    reevalSummary = reevalSummary,
+                )
                 val eventNote = sourceEvent?.let { "\n- **対象イベント**: `#${it.id}`" }.orEmpty()
                 hook.editOriginalComponents(
                     simpleTitleAndDescriptionContainer(
@@ -1077,6 +1102,21 @@ class WatchInteractionListener : ListenerAdapter() {
                     }
                 }.trim().ifBlank { "(添付/メディアメッセージ)" }
 
+                val validationError = watchAiService.validateFeedbackSubmission(
+                    guildId = guild.id,
+                    reviewerUserId = event.user.id,
+                    scoreEventId = null,
+                    messageContent = messageContent,
+                    note = note,
+                    isBotOwner = WatchPermissions.isBotOwner(event.user.id),
+                )
+                if (validationError != null) {
+                    hook.editOriginalComponents(
+                        simpleTitleAndDescriptionContainer("登録できません", validationError, Color.RED)
+                    ).useComponentsV2().queue()
+                    return@launch
+                }
+
                 val fb = watchAiService.addFeedback(
                     guildId = guild.id,
                     targetId = target.id,
@@ -1091,6 +1131,7 @@ class WatchInteractionListener : ListenerAdapter() {
                 )
 
                 var reevalNote = ""
+                var reevalSummary: String? = null
                 if (verdict == AiFeedbackVerdict.MISSED) {
                     val reeval = WatchOrchestrator.reevaluateMissedFeedback(
                         guild = guild,
@@ -1100,8 +1141,16 @@ class WatchInteractionListener : ListenerAdapter() {
                         resolvedMessage = fetched,
                         preferredChannel = ch,
                     )
+                    reevalSummary = reeval.summaryJa
                     reevalNote = "\n- 🔄 **見逃し再審査**: ${reeval.summaryJa}"
                 }
+                WatchOrchestrator.notifyFeedbackAudit(
+                    guild = guild,
+                    target = target,
+                    feedback = fb,
+                    diffApplied = null,
+                    reevalSummary = reevalSummary,
+                )
 
                 hook.editOriginalComponents(
                     simpleTitleAndDescriptionContainer(

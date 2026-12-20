@@ -24,6 +24,7 @@ data class DecayCalculation(
 object ScoreDecayScheduler {
     private const val CHECK_INTERVAL_MILLIS = 30L * 60_000L
     private const val SEVEN_DAYS_MILLIS = 7L * 24L * 3600_000L
+    const val CALM_BONUS_MIN_CLEAN_HOURS = 72L
 
     @Volatile
     private var job: Job? = null
@@ -54,8 +55,9 @@ object ScoreDecayScheduler {
             return DecayCalculation(false, 0.0, false)
         }
         val graceBase = cycle.lastViolationAt ?: cycle.startedAt
+        val cleanElapsedMillis = nowMillis - graceBase
         val graceMillis = config.decayGraceHours.coerceAtLeast(1) * 3600_000L
-        if (nowMillis - graceBase < graceMillis) {
+        if (cleanElapsedMillis < graceMillis) {
             return DecayCalculation(false, 0.0, false)
         }
 
@@ -65,7 +67,16 @@ object ScoreDecayScheduler {
             return DecayCalculation(false, 0.0, false)
         }
 
-        val calmBonus = prev7dViolationSum > 0.0 && recent7dViolationSum <= prev7dViolationSum * 0.5
+        // 落ち着きボーナスは、最後の違反から最低72時間（または猶予+3減衰周期）以上の連続無違反が続いており、
+        // かつ「直近7日の違反が前7日の半分以下」または「7日間連続完全無違反」のときのみ適用する
+        val minCalmCleanMillis = maxOf(
+            CALM_BONUS_MIN_CLEAN_HOURS * 3600_000L,
+            graceMillis + intervalMillis * 3L,
+        )
+        val calmBonus = cleanElapsedMillis >= minCalmCleanMillis && (
+            (prev7dViolationSum > 0.0 && recent7dViolationSum <= prev7dViolationSum * 0.5) ||
+                cleanElapsedMillis >= SEVEN_DAYS_MILLIS
+            )
         val multiplier = if (calmBonus) config.decayCalmBonusMultiplier.coerceAtLeast(1.0) else 1.0
         val rawAmount = (config.decayAmount * multiplier).coerceAtMost(cycle.currentScore)
         return DecayCalculation(
@@ -89,14 +100,16 @@ object ScoreDecayScheduler {
                 if (!target.active) continue
 
                 val recent7d = watchCycleService.sumAiViolationDeltaBetween(
-                    target.id,
-                    now - SEVEN_DAYS_MILLIS,
-                    now,
+                    targetId = target.id,
+                    fromMillis = now - SEVEN_DAYS_MILLIS,
+                    toMillis = now,
+                    cycleId = cycle.id,
                 )
                 val prev7d = watchCycleService.sumAiViolationDeltaBetween(
-                    target.id,
-                    now - 2 * SEVEN_DAYS_MILLIS,
-                    now - SEVEN_DAYS_MILLIS,
+                    targetId = target.id,
+                    fromMillis = now - 2 * SEVEN_DAYS_MILLIS,
+                    toMillis = now - SEVEN_DAYS_MILLIS,
+                    cycleId = cycle.id,
                 )
 
                 val calc = calculateDecay(cycle, config, recent7d, prev7d, now)

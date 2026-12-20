@@ -73,6 +73,9 @@ class WatchCommand : SlashCommand() {
             WatchAiRuleEditSub(),
             WatchAiRuleRemoveSub(),
             WatchAiFeedbackSub(),
+            WatchAiFeedbackListSub(),
+            WatchAiFeedbackRemoveSub(),
+            WatchAiFeedbackClearSub(),
             WatchAiModelSub(),
             // role-counter グループ
             WatchRoleCounterSetSub(),
@@ -1609,6 +1612,20 @@ private class WatchAiFeedbackSub : SlashCommand() {
                     return@launch
                 }
                 val originalDelta = sourceEvent?.delta ?: 0.0
+                val validationError = watchAiService.validateFeedbackSubmission(
+                    guildId = guild.id,
+                    reviewerUserId = event.user.id,
+                    scoreEventId = sourceEvent?.id,
+                    messageContent = messageContent,
+                    note = note,
+                    isBotOwner = WatchPermissions.isBotOwner(event.user.id),
+                )
+                if (validationError != null) {
+                    hook.editOriginalComponents(
+                        simpleTitleAndDescriptionContainer("登録できません", validationError, Color.RED)
+                    ).useComponentsV2().queue()
+                    return@launch
+                }
 
                 val fb = watchAiService.addFeedback(
                     guildId = guild.id,
@@ -1624,9 +1641,11 @@ private class WatchAiFeedbackSub : SlashCommand() {
                 )
 
                 var diffNote = ""
+                var appliedDiff: Double? = null
                 if (applyDiff && target != null && sourceEvent != null) {
                     val diff = expectedDelta - originalDelta
                     if (diff != 0.0) {
+                        appliedDiff = diff
                         WatchOrchestrator.applyScoreChange(
                             guild = guild,
                             target = target,
@@ -1641,6 +1660,7 @@ private class WatchAiFeedbackSub : SlashCommand() {
                     }
                 }
                 var reevalNote = ""
+                var reevalSummary: String? = null
                 if (verdict == AiFeedbackVerdict.MISSED && sourceEvent == null && target != null) {
                     val reeval = WatchOrchestrator.reevaluateMissedFeedback(
                         guild = guild,
@@ -1650,8 +1670,16 @@ private class WatchAiFeedbackSub : SlashCommand() {
                         resolvedMessage = resolvedMessage,
                         preferredChannel = preferredChannel,
                     )
+                    reevalSummary = reeval.summaryJa
                     reevalNote = "\n- 🔄 **見逃し再審査**: ${reeval.summaryJa}"
                 }
+                WatchOrchestrator.notifyFeedbackAudit(
+                    guild = guild,
+                    target = target,
+                    feedback = fb,
+                    diffApplied = appliedDiff,
+                    reevalSummary = reevalSummary,
+                )
                 val msgLinkNote = resolvedMessage?.let { "\n- **対象メッセージ**: ${it.jumpUrl}" }.orEmpty()
                 hook.editOriginalComponents(
                     simpleTitleAndDescriptionContainer(
@@ -1666,6 +1694,148 @@ private class WatchAiFeedbackSub : SlashCommand() {
                 ).useComponentsV2().queue()
             }
         }
+    }
+}
+
+private class WatchAiFeedbackListSub : SlashCommand() {
+    init {
+        name = "feedback-list"
+        help = "登録済みのAIフィードバック一覧（登録者・内容含む）を確認します。"
+        subcommandGroup = aiGroup()
+        options = listOf(
+            OptionData(OptionType.USER, "user", "対象メンバーで絞り込み（省略時はサーバー全体）", false),
+            OptionData(OptionType.INTEGER, "limit", "表示件数（1〜20、既定12）", false).setRequiredRange(1, 20),
+        )
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        guild!!
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val optUser = event.getOption("user")?.asUser
+        val limit = (event.getOption("limit")?.asInt ?: 12).coerceIn(1, 20)
+        val target = optUser?.let { watchConfigService.getTarget(guild.id, it.id, activeOnly = false) }
+        if (optUser != null && target == null) {
+            replyEph(event, "該当なし", "<@${optUser.id}> の監視データが見つかりません。", Color.ORANGE)
+            return
+        }
+        val list = watchAiService.listFeedbacks(guild.id, target?.id, limit)
+        if (list.isEmpty()) {
+            replyEph(event, "🧠 AIフィードバック一覧", "登録されているフィードバックはありません。", Color.GRAY)
+            return
+        }
+        val body = buildString {
+            list.forEach { fb ->
+                val targetLabel = fb.targetId?.let { tid ->
+                    watchConfigService.getTargetById(tid)?.let { "<@${it.userId}>" } ?: "target#$tid"
+                } ?: "全体"
+                val evLabel = fb.scoreEventId?.let { " / ev:#$it" }.orEmpty()
+                val ts = "<t:${fb.createdAt / 1000}:R>"
+                append(
+                    String.format(
+                        Locale.US,
+                        "**`#%d`** [%s] %s%s (%s) by <@%s>\n",
+                        fb.id,
+                        fb.verdict.name,
+                        targetLabel,
+                        evLabel,
+                        ts,
+                        fb.reviewerUserId,
+                    )
+                )
+                append(
+                    String.format(
+                        Locale.US,
+                        "- スコア: `%.1f` → `%.1f` / 発言: 「%s」\n",
+                        fb.originalDelta,
+                        fb.expectedDelta,
+                        fb.messageContent.replace("\n", " ").take(80),
+                    )
+                )
+                fb.note?.takeIf { it.isNotBlank() }?.let {
+                    append("- 補足: ${it.replace("\n", " ").take(80)}\n")
+                }
+            }
+            append("\n-# 不要・不正なフィードバックは `/watch ai feedback-remove feedback_id:<番号>` で削除できます。")
+        }
+        event.replyComponents(
+            simpleTitleAndDescriptionContainer("🧠 AIフィードバック一覧（最新 ${list.size} 件）", body.take(3900), Color(0x34, 0x98, 0xDB))
+        ).useComponentsV2().setAllowedMentions(emptyList()).setEphemeral(true).queue()
+    }
+}
+
+private class WatchAiFeedbackRemoveSub : SlashCommand() {
+    init {
+        name = "feedback-remove"
+        help = "指定IDのAIフィードバックを削除します。"
+        subcommandGroup = aiGroup()
+        options = listOf(
+            OptionData(OptionType.INTEGER, "feedback_id", "削除するフィードバックID（#番号）", true),
+        )
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        guild!!
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val feedbackId = event.getOption("feedback_id")?.asLong ?: return
+        val existing = watchAiService.getFeedbackById(guild.id, feedbackId)
+        if (existing == null) {
+            replyEph(event, "エラー", "フィードバック `#${feedbackId}` が見つかりません。", Color.RED)
+            return
+        }
+        val target = existing.targetId?.let { watchConfigService.getTargetById(it) }
+        if (target != null && WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
+            replyEph(event, "操作できません", "自分自身に関するフィードバックは削除できません。", Color.RED)
+            return
+        }
+        val removed = watchAiService.removeFeedback(guild.id, feedbackId)
+        if (removed) {
+            replyEph(event, "🗑️ フィードバックを削除しました", "AIフィードバック **`#${feedbackId}`** を削除しました。", Color(0x2E, 0xCC, 0x71))
+        } else {
+            replyEph(event, "エラー", "フィードバック `#${feedbackId}` の削除に失敗しました。", Color.RED)
+        }
+    }
+}
+
+private class WatchAiFeedbackClearSub : SlashCommand() {
+    init {
+        name = "feedback-clear"
+        help = "登録済みのAIフィードバックを一括削除（リセット）します。"
+        subcommandGroup = aiGroup()
+        options = listOf(
+            OptionData(OptionType.USER, "user", "対象メンバー（省略時はサーバー全体のフィードバックを全削除）", false),
+        )
+    }
+
+    override fun execute(event: SlashCommandEvent) {
+        val guild = event.guild
+        if (!WatchPermissions.ensureFeatureEnabledOrReply(event, guild)) return
+        guild!!
+        if (!WatchPermissions.ensureAdminOrReply(event, guild, event.member)) return
+
+        val optUser = event.getOption("user")?.asUser
+        val target = optUser?.let { watchConfigService.getTarget(guild.id, it.id, activeOnly = false) }
+        if (optUser != null && target == null) {
+            replyEph(event, "該当なし", "<@${optUser.id}> の監視データが見つかりません。", Color.ORANGE)
+            return
+        }
+        if (target != null && WatchPermissions.isSelfProtectionBlocked(event.user.id, target.userId)) {
+            replyEph(event, "操作できません", "自分自身に関するフィードバックは削除できません。", Color.RED)
+            return
+        }
+        val deleted = watchAiService.clearFeedbacks(guild.id, target?.id)
+        val scopeLabel = target?.let { "<@${it.userId}> 向け" } ?: "サーバー全体"
+        replyEph(
+            event,
+            "🧹 AIフィードバックをリセットしました",
+            "${scopeLabel}のAIフィードバックを **`${deleted}件`** 削除しました。",
+            Color(0x2E, 0xCC, 0x71),
+        )
     }
 }
 

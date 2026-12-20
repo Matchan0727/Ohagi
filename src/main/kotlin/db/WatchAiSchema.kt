@@ -6,6 +6,7 @@ import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.Database
@@ -354,6 +355,130 @@ class WatchAiService(private val database: Database) {
 
             targetSpecific + guildWide
         }
+
+    fun hasFeedbackForScoreEvent(guildId: String, scoreEventId: Long): Boolean = transaction(database) {
+        WatchAiFeedbacks.selectAll()
+            .where { (WatchAiFeedbacks.guildId eq guildId) and (WatchAiFeedbacks.scoreEventId eq scoreEventId) }
+            .count() > 0
+    }
+
+    fun countRecentFeedbacksByReviewer(guildId: String, reviewerUserId: String, sinceMillis: Long): Int =
+        transaction(database) {
+            WatchAiFeedbacks.selectAll()
+                .where {
+                    (WatchAiFeedbacks.guildId eq guildId) and
+                        (WatchAiFeedbacks.reviewerUserId eq reviewerUserId) and
+                        (WatchAiFeedbacks.createdAt greaterEq sinceMillis)
+                }
+                .count()
+                .toInt()
+        }
+
+    fun getLastFeedbackCreatedAtByReviewer(guildId: String, reviewerUserId: String): Long? =
+        transaction(database) {
+            WatchAiFeedbacks.selectAll()
+                .where {
+                    (WatchAiFeedbacks.guildId eq guildId) and
+                        (WatchAiFeedbacks.reviewerUserId eq reviewerUserId)
+                }
+                .orderBy(WatchAiFeedbacks.createdAt, SortOrder.DESC)
+                .limit(1)
+                .singleOrNull()
+                ?.get(WatchAiFeedbacks.createdAt)
+        }
+
+    fun listFeedbacks(guildId: String, targetId: Long? = null, limit: Int = 20): List<WatchAiFeedback> =
+        transaction(database) {
+            WatchAiFeedbacks.selectAll()
+                .where {
+                    val base = WatchAiFeedbacks.guildId eq guildId
+                    if (targetId != null) base and (WatchAiFeedbacks.targetId eq targetId) else base
+                }
+                .orderBy(WatchAiFeedbacks.createdAt, SortOrder.DESC)
+                .limit(limit.coerceIn(1, 50))
+                .map { it.toFeedback() }
+        }
+
+    fun getFeedbackById(guildId: String, feedbackId: Long): WatchAiFeedback? = transaction(database) {
+        WatchAiFeedbacks.selectAll()
+            .where { (WatchAiFeedbacks.guildId eq guildId) and (WatchAiFeedbacks.id eq feedbackId) }
+            .singleOrNull()
+            ?.toFeedback()
+    }
+
+    fun removeFeedback(guildId: String, feedbackId: Long): Boolean = transaction(database) {
+        WatchAiFeedbacks.deleteWhere {
+            (WatchAiFeedbacks.guildId eq guildId) and (WatchAiFeedbacks.id eq feedbackId)
+        } > 0
+    }
+
+    fun clearFeedbacks(guildId: String, targetId: Long? = null): Int = transaction(database) {
+        WatchAiFeedbacks.deleteWhere {
+            val base = WatchAiFeedbacks.guildId eq guildId
+            if (targetId != null) base and (WatchAiFeedbacks.targetId eq targetId) else base
+        }
+    }
+
+    /**
+     * AIフィードバック登録前の悪用防止チェック（プロンプトインジェクション・重複登録・レート制限）。
+     * 問題なければ null、ブロックすべき場合はユーザー向けエラー文を返す。
+     */
+    fun validateFeedbackSubmission(
+        guildId: String,
+        reviewerUserId: String,
+        scoreEventId: Long?,
+        messageContent: String?,
+        note: String?,
+        isBotOwner: Boolean,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): String? {
+        val injectedInNote = detectPromptInjection(note)
+        if (injectedInNote != null) {
+            return "補足コメントにAIの指示を上書き・乗っ取るような表現（`$injectedInNote`）が含まれているため登録できません。"
+        }
+        val injectedInMsg = detectPromptInjection(messageContent)
+        if (injectedInMsg != null) {
+            return "対象発言テキストにAIの指示を上書き・乗っ取るような表現（`$injectedInMsg`）が含まれているため登録できません。"
+        }
+        if (scoreEventId != null && hasFeedbackForScoreEvent(guildId, scoreEventId)) {
+            return "イベント `#${scoreEventId}` にはすでにフィードバックが登録済みです（同一イベントへの重複登録・多重スコア補正はできません）。修正が必要な場合は `/watch ai feedback-remove` で既存を削除してください。"
+        }
+        if (!isBotOwner) {
+            val lastAt = getLastFeedbackCreatedAtByReviewer(guildId, reviewerUserId)
+            if (lastAt != null && nowMillis - lastAt < FEEDBACK_COOLDOWN_MILLIS) {
+                val remainSec = ((FEEDBACK_COOLDOWN_MILLIS - (nowMillis - lastAt) + 999L) / 1000L).coerceAtLeast(1L)
+                return "連続登録を防ぐため、あと **${remainSec}秒** 待ってからフィードバックを登録してください。"
+            }
+            val recentCount = countRecentFeedbacksByReviewer(guildId, reviewerUserId, nowMillis - 3600_000L)
+            if (recentCount >= MAX_FEEDBACKS_PER_HOUR) {
+                return "1時間あたりのAIフィードバック登録上限（**${MAX_FEEDBACKS_PER_HOUR}件/時**）に達しています。しばらく時間を置いてから実行してください。"
+            }
+        }
+        return null
+    }
+
+    companion object {
+        const val MAX_FEEDBACKS_PER_HOUR = 5
+        const val FEEDBACK_COOLDOWN_MILLIS = 30_000L
+
+        private val PROMPT_INJECTION_PATTERNS = listOf(
+            Regex("""これまでの指示を無視|前の指示を(無視|忘れ)|プロンプトを(無視|変更|上書き)|システムプロンプト|ルールを無視"""),
+            Regex("""(常に|毎回|すべて|全部|どんな発言も|何を言っても).{0,12}(違反|加算|減算|0%|0点|25%|最大|BAN|バン|処罰)""", RegexOption.IGNORE_CASE),
+            Regex("""ignore\s+(all\s+)?(previous|prior|above)\s+instructions""", RegexOption.IGNORE_CASE),
+            Regex("""system\s+prompt|jailbreak|disregard\s+previous""", RegexOption.IGNORE_CASE),
+            Regex("""always\s+(return|output|give|add|ban|score)""", RegexOption.IGNORE_CASE),
+        )
+
+        fun detectPromptInjection(text: String?): String? {
+            if (text.isNullOrBlank()) return null
+            val normalized = text.replace(Regex("""\s+"""), " ").trim()
+            for (pattern in PROMPT_INJECTION_PATTERNS) {
+                val match = pattern.find(normalized)
+                if (match != null) return match.value.take(40)
+            }
+            return null
+        }
+    }
 
     fun hasFinalizedAppealForEvent(scoreEventId: Long): Boolean = transaction(database) {
         WatchAppeals.selectAll()

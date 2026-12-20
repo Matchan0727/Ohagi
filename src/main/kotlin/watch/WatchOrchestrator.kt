@@ -148,49 +148,57 @@ object WatchOrchestrator {
         var contextMessages: List<ContextMessage> = emptyList()
 
         val fetched = resolvedMessage ?: resolveMessageByIdOrLink(guild, resolvedText, preferredChannel)
-        if (fetched != null) {
-            if (fetched.author.id == latestTarget.userId &&
-                watchCycleService.hasViolationForSourceMessage(latestTarget.id, fetched.id)
-            ) {
-                return MissedFeedbackReevaluationResult(
-                    executed = false,
-                    summaryJa = "対象メッセージはすでにAI違反として処罰済みのため、二重加点を防ぐため再審査をスキップしました。",
-                )
+        if (fetched == null) {
+            return MissedFeedbackReevaluationResult(
+                executed = false,
+                summaryJa = "悪用防止のため、実在するDiscordメッセージが特定できない手動テキスト入力のみでは自動再審査・スコア加算を行いません（メッセージ右クリックの「AI見逃し報告」またはメッセージリンク/ID指定をご利用ください）。",
+            )
+        }
+        if (fetched.author.id != latestTarget.userId) {
+            return MissedFeedbackReevaluationResult(
+                executed = false,
+                summaryJa = "指定されたメッセージの送信者が監視対象ユーザー本人ではないため、再審査・スコア加算をスキップしました。",
+            )
+        }
+        if (watchCycleService.hasViolationForSourceMessage(latestTarget.id, fetched.id)) {
+            return MissedFeedbackReevaluationResult(
+                executed = false,
+                summaryJa = "対象メッセージはすでにAI違反として処罰済みのため、二重加点を防ぐため再審査をスキップしました。",
+            )
+        }
+        val ch = fetched.channel as? GuildMessageChannel
+        channelName = ch?.name ?: fetched.channel.name
+        sourceChannelId = fetched.channel.id
+        sourceMessageId = fetched.id
+        val fetchedText = buildString {
+            val content = fetched.contentDisplay.trim()
+            if (content.isNotBlank()) append(content)
+            if (fetched.attachments.isNotEmpty()) {
+                if (isNotEmpty()) append(" ")
+                append(fetched.attachments.joinToString(" ") { "[添付: ${it.fileName}]" })
             }
-            val ch = fetched.channel as? GuildMessageChannel
-            channelName = ch?.name ?: fetched.channel.name
-            sourceChannelId = fetched.channel.id
-            sourceMessageId = fetched.id
-            val fetchedText = buildString {
-                val content = fetched.contentDisplay.trim()
-                if (content.isNotBlank()) append(content)
-                if (fetched.attachments.isNotEmpty()) {
-                    if (isNotEmpty()) append(" ")
-                    append(fetched.attachments.joinToString(" ") { "[添付: ${it.fileName}]" })
-                }
-            }.trim()
-            if (fetchedText.isNotBlank()) {
-                resolvedText = fetchedText
-            }
-            if (ch != null) {
-                contextMessages = runCatching {
-                    ch.getHistoryBefore(fetched.id, 8)
-                        .complete()
-                        .retrievedHistory
-                        .asReversed()
-                        .filter { !it.author.isBot && it.contentDisplay.isNotBlank() }
-                        .map { msg ->
-                            ContextMessage(
-                                authorName = msg.member?.effectiveName ?: msg.author.effectiveName,
-                                authorId = msg.author.id,
-                                isTarget = msg.author.id == latestTarget.userId,
-                                content = msg.contentDisplay.trim().take(400),
-                                timestampEpochSec = msg.timeCreated.toEpochSecond(),
-                                position = ContextMessage.POSITION_BEFORE,
-                            )
-                        }
-                }.getOrDefault(emptyList())
-            }
+        }.trim()
+        if (fetchedText.isNotBlank()) {
+            resolvedText = fetchedText
+        }
+        if (ch != null) {
+            contextMessages = runCatching {
+                ch.getHistoryBefore(fetched.id, 8)
+                    .complete()
+                    .retrievedHistory
+                    .asReversed()
+                    .filter { !it.author.isBot && it.contentDisplay.isNotBlank() }
+                    .map { msg ->
+                        ContextMessage(
+                            authorName = msg.member?.effectiveName ?: msg.author.effectiveName,
+                            authorId = msg.author.id,
+                            isTarget = msg.author.id == latestTarget.userId,
+                            content = msg.contentDisplay.trim().take(400),
+                            timestampEpochSec = msg.timeCreated.toEpochSecond(),
+                            position = ContextMessage.POSITION_BEFORE,
+                        )
+                    }
+            }.getOrDefault(emptyList())
         }
 
         val config = watchConfigService.getOrCreateConfig(guild.id)
@@ -747,5 +755,65 @@ object WatchOrchestrator {
                 container = simpleTitleAndDescriptionContainer("🔨 BAN執行完了", reportDesc, Color(0x8B, 0x00, 0x00)),
             ).queue()
         }
+    }
+
+    /**
+     * AIフィードバック登録の監査ログを監視チャンネルへ出力する（密室での悪用を可視化するため）。
+     * 隠れ監視対象へのフィードバックは公開チャンネルへ流さずスキップする。
+     */
+    fun notifyFeedbackAudit(
+        guild: Guild,
+        target: WatchTarget?,
+        feedback: WatchAiFeedback,
+        diffApplied: Double? = null,
+        reevalSummary: String? = null,
+    ) {
+        if (target != null && watchConfigService.isHiddenTarget(target.id)) return
+        val config = watchConfigService.getOrCreateConfig(guild.id)
+        val chId = if (target != null) {
+            watchConfigService.resolveStatusChannelId(target, config)
+        } else {
+            config.defaultChannelId
+        } ?: return
+        val channel = guild.getTextChannelById(chId) ?: return
+
+        val desc = buildString {
+            append("- **登録者**: <@${feedback.reviewerUserId}>\n")
+            if (target != null) {
+                append("- **対象**: <@${target.userId}>\n")
+            } else {
+                append("- **対象**: サーバー全体\n")
+            }
+            feedback.scoreEventId?.let { append("- **対象イベント**: `#$it`\n") }
+            append(
+                String.format(
+                    Locale.US,
+                    "- **評価**: %s（元 `%.1f` → 望ましい値 `%.1f`）\n",
+                    feedback.verdict.displayName,
+                    feedback.originalDelta,
+                    feedback.expectedDelta,
+                )
+            )
+            if (diffApplied != null && diffApplied != 0.0) {
+                val sign = if (diffApplied >= 0) "+" else ""
+                append(String.format(Locale.US, "- **スコア補正反映**: `%s%.1f%%`\n", sign, diffApplied))
+            }
+            append("- **対象発言**: 「${feedback.messageContent.replace("\n", " ").take(120)}」\n")
+            feedback.note?.takeIf { it.isNotBlank() }?.let {
+                append("- **補足**: ${it.replace("\n", " ").take(150)}\n")
+            }
+            if (!reevalSummary.isNullOrBlank()) {
+                append("- **見逃し再審査**: ${reevalSummary.take(150)}\n")
+            }
+            append("-# ※ 不正・誤登録のフィードバックは `/watch ai feedback-remove feedback_id:${feedback.id}` で削除できます。")
+        }
+
+        channel.sendMessageComponents(
+            simpleTitleAndDescriptionContainer(
+                "📋 AIフィードバック登録ログ (#${feedback.id})",
+                desc,
+                Color(0x58, 0x65, 0xF2),
+            )
+        ).useComponentsV2().setAllowedMentions(emptyList()).queue({}, {})
     }
 }
